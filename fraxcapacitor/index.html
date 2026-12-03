@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Frax compactor</title>
+<style>
+  :root {
+    --paper: #dde2e3;
+    --panel: #f1f4f4;
+    --ink: #1c2326;
+    --ink-soft: #5d686c;
+    --line: #aeb8bb;
+    --tape: #c2161f;
+    --key: #26313a;          /* Rollボタン */
+    --key-ink: #f1f4f4;
+    --focus: #0b6bcb;
+    --h: 38px;               /* ドラム1行の高さ（JSもこの値を読む） */
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #151a1c;
+      --panel: #1f2629;
+      --ink: #e6ebec;
+      --ink-soft: #94a1a6;
+      --line: #3a464a;
+      --key: #cfd8dc;
+      --key-ink: #151a1c;
+      --focus: #6db3ff;
+      color-scheme: dark;
+    }
+  }
+  @media (min-width: 640px) { :root { --h: 42px; } }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+    line-height: 1.5;
+    display: flex;
+    justify-content: center;
+    padding: 18px 10px;
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+  main { width: 100%; max-width: 460px; }
+  @media (min-width: 640px) { main { max-width: 540px; } }
+
+  /* ---- ページ名：ダイモ風エンボステープ ---- */
+  .tape-wrap { text-align: center; margin: 4px 0 18px; }
+  .tape {
+    display: inline-block;
+    margin: 0;
+    padding: 11px 24px 9px;
+    border-radius: 3px;
+    color: #fff;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-weight: 300;
+    font-size: clamp(1.25rem, 6vw, 1.8rem);
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    background:
+      linear-gradient(to bottom, rgba(255,255,255,.22) 0, rgba(255,255,255,0) 38%, rgba(0,0,0,.14) 100%),
+      var(--tape);
+    outline: 1px solid rgba(255,255,255,.38);
+    outline-offset: -5px;
+    box-shadow:
+      inset 0 1px 1px rgba(255,255,255,.5),
+      inset 0 -2px 3px rgba(0,0,0,.4),
+      0 1px 1px rgba(0,0,0,.45),
+      0 3px 6px rgba(0,0,0,.25);
+    text-shadow:
+      1px 1px 0 rgba(95,0,5,.7),
+      -1px -1px 0 rgba(255,255,255,.22);
+  }
+
+  /* ---- 行 ---- */
+  .row { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 8px; margin: 12px 0; }
+  .sep { font-size: 1.4rem; font-weight: 700; }
+
+  #ratio {
+    margin: 14px 0;
+    text-align: center;
+    font-size: 1.9rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    word-break: break-all;
+    min-height: 2.6rem;
+  }
+
+  /* ---- ドラム（3行表示：中央が選択） ---- */
+  .drum-wrap {
+    position: relative;
+    height: calc(var(--h) * 3);
+    flex: 0 0 auto;
+    background: var(--panel);
+    border: 1.5px solid var(--ink);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .drum-wrap::before {            /* 選択中の行の帯 */
+    content: "";
+    position: absolute;
+    left: 0; right: 0;
+    top: var(--h);
+    height: var(--h);
+    border-top: 2px solid var(--ink);
+    border-bottom: 2px solid var(--ink);
+    pointer-events: none;
+  }
+  .w-strength { width: 98px; }
+  .w-faces { width: 112px; }
+  .w-count { width: 54px; }
+  .drum {
+    height: 100%;
+    overflow-y: scroll;
+    scroll-snap-type: y mandatory;
+    scrollbar-width: none;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 40%, #000 60%, transparent);
+            mask-image: linear-gradient(to bottom, transparent, #000 40%, #000 60%, transparent);
+  }
+  .drum::-webkit-scrollbar { display: none; }
+  .drum:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+  .spacer { height: var(--h); }
+  .item {
+    height: var(--h);
+    line-height: var(--h);
+    text-align: center;
+    font-size: 1.1rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-soft);
+    scroll-snap-align: center;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .item.sel { color: var(--ink); font-weight: 700; font-size: 1.35rem; }
+  .w-faces .item.sel { font-size: 1.15rem; }
+
+  /* ---- Roll ---- */
+  #roll {
+    margin: 0;
+    min-height: 46px;
+    padding: 6px 22px;
+    font: inherit;
+    font-weight: 700;
+    font-size: 1.1rem;
+    letter-spacing: .08em;
+    color: var(--key-ink);
+    background: var(--key);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #roll:active:not(:disabled) { transform: translateY(1px); }
+  #roll:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  #roll:disabled {
+    background: #a3abae;
+    color: #e9edee;
+    border-color: #8b9498;
+    cursor: not-allowed;
+  }
+  @media (prefers-color-scheme: dark) {
+    #roll:disabled { background: #3a4347; color: #7d898e; border-color: #4a5559; }
+  }
+
+  /* ---- Rollの結果（Rollの次の行） ---- */
+  .result { text-align: center; min-height: 6.6rem; margin-top: 6px; }
+  .res-ratio { font-size: 1.9rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.35; }
+  .res-rnd { font-size: 1rem; font-variant-numeric: tabular-nums; color: var(--ink-soft); line-height: 1.6; }
+  .res-dice { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.5; word-break: break-all; }
+
+  /* ---- 履歴テキストエリア ---- */
+  #log {
+    display: block;
+    width: 100%;
+    height: 11rem;
+    min-height: 6rem;
+    margin-top: 16px;
+    padding: 8px 10px;
+    resize: vertical;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Courier New", monospace;
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--ink);
+    background: var(--panel);
+    border: 1.5px solid var(--ink);
+    border-radius: 4px;
+  }
+  #log::placeholder { color: var(--ink-soft); }
+  #log:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+  @media (pointer: coarse) { #log { font-size: 16px; } }   /* iOSの自動ズーム対策 */
+  .log-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .act {
+    flex: 1;
+    min-height: 44px;
+    margin: 0;
+    padding: 6px 12px;
+    font: inherit;
+    font-weight: 700;
+    font-size: 1rem;
+    color: var(--ink);
+    background: var(--panel);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .act:active:not(:disabled) { transform: translateY(1px); }
+  .act:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .act:disabled { color: var(--ink-soft); border-color: var(--line); cursor: not-allowed; opacity: .6; }
+  .note { margin: 6px 0 0; font-size: .8rem; color: var(--ink-soft); }
+</style>
+</head>
+<body>
+<main>
+  <div class="tape-wrap"><h1 class="tape" id="title">FRAX COMPACTOR</h1></div>
+
+  <div class="row">
+    <div class="drum-wrap w-strength"><div class="drum" id="left" tabindex="0" role="spinbutton" aria-label="Left value"></div></div>
+    <span class="sep">-</span>
+    <div class="drum-wrap w-strength"><div class="drum" id="right" tabindex="0" role="spinbutton" aria-label="Right value"></div></div>
+  </div>
+
+  <div id="ratio" aria-live="polite" aria-label="Ratio">-</div>
+
+  <div class="row">
+    <div class="drum-wrap w-count"><div class="drum" id="count" tabindex="0" role="spinbutton" aria-label="Number of dice"></div></div>
+    <span class="sep">d</span>
+    <div class="drum-wrap w-faces"><div class="drum" id="faces" tabindex="0" role="spinbutton" aria-label="Sides per die"></div></div>
+    <button id="roll" type="button" disabled>Roll</button>
+  </div>
+
+  <div class="result" id="result" aria-live="polite">
+    <div class="res-ratio" id="res-ratio"></div>
+    <div class="res-rnd" id="res-rnd"></div>
+    <div class="res-dice" id="res-dice"></div>
+  </div>
+
+  <textarea id="log" readonly spellcheck="false" aria-label="Roll log"></textarea>
+  <div class="log-actions">
+    <button type="button" class="act" id="copy" disabled>Copy</button>
+    <button type="button" class="act" id="clear" disabled>Clear</button>
+  </div>
+  <p class="note" id="note" hidden>This browser can’t save the log. It will be lost when you close the page.</p>
+</main>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // ドラム1行の高さはCSSの --h から読む（画面幅で変わるのでリサイズ時に読み直す）
+  var ITEM_H = readH();
+  function readH() { return parseFloat(getComputedStyle(root).getPropertyValue('--h')) || 38; }
+
+  var drums = [];
+
+  // ドラムを作る。labels は表示文字列の配列、initial は最初に選ぶ位置。
+  function makeDrum(el, labels, initial, onChange) {
+    var idx = initial;
+    var frag = document.createDocumentFragment();
+    var top = document.createElement('div'); top.className = 'spacer'; frag.appendChild(top);
+    var items = [];
+    labels.forEach(function (text, i) {
+      var it = document.createElement('div');
+      it.className = 'item';
+      it.textContent = text;
+      it.dataset.i = i;
+      frag.appendChild(it);
+      items.push(it);
+    });
+    var bottom = document.createElement('div'); bottom.className = 'spacer'; frag.appendChild(bottom);
+    el.appendChild(frag);
+    items[idx].classList.add('sel');
+    el.scrollTop = idx * ITEM_H;
+    el.setAttribute('aria-valuetext', labels[idx]);
+
+    function goTo(n) {
+      el.scrollTo({ top: n * ITEM_H, behavior: reduceMotion ? 'auto' : 'smooth' });
+    }
+
+    function setIdx(n) {
+      if (n === idx) return;
+      items[idx].classList.remove('sel');
+      idx = n;
+      items[idx].classList.add('sel');
+      el.setAttribute('aria-valuetext', labels[idx]);
+      if (onChange) onChange();
+    }
+
+    var ticking = false;
+    el.addEventListener('scroll', function () {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        var n = Math.round(el.scrollTop / ITEM_H);
+        setIdx(Math.max(0, Math.min(labels.length - 1, n)));
+      });
+    }, { passive: true });
+
+    // タップした行を選択位置へ
+    el.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t.classList && t.classList.contains('item')) goTo(Number(t.dataset.i));
+    });
+
+    // キーボード操作（PC用）
+    el.addEventListener('keydown', function (e) {
+      var d = 0;
+      if (e.key === 'ArrowUp') d = -1;
+      else if (e.key === 'ArrowDown') d = 1;
+      else if (e.key === 'PageUp') d = -10;
+      else if (e.key === 'PageDown') d = 10;
+      if (!d) return;
+      e.preventDefault();
+      goTo(Math.max(0, Math.min(labels.length - 1, idx + d)));
+    });
+
+    var api = {
+      get index() { return idx; },
+      sync: function () { el.scrollTop = idx * ITEM_H; }
+    };
+    drums.push(api);
+    return api;
+  }
+
+  // 画面幅の変化でドラムの高さが変わったら、選択位置に合わせ直す
+  window.addEventListener('resize', function () {
+    var h = readH();
+    if (h === ITEM_H) return;
+    ITEM_H = h;
+    drums.forEach(function (d) { d.sync(); });
+  });
+
+  // ---- 比率用の値（先頭は「-」、続いて0.5〜200を0.5刻み） ----
+  var STEP = 0.5, MAX = 200;
+  var valueLabels = ['-'];
+  for (var s = 1; s <= MAX / STEP; s++) {
+    var v = s * STEP;
+    valueLabels.push(Number.isInteger(v) ? String(v) : v.toFixed(1));
+  }
+  function valueOf(drum) { return drum.index === 0 ? null : drum.index * STEP; }
+
+  // ---- ダイスの面数（先頭は「-」、2〜20。10だけ0-9と1-10に分ける） ----
+  var faceOptions = [];
+  var faceLabels = [];
+  for (var f = 2; f <= 20; f++) {
+    if (f === 10) {
+      faceOptions.push({ faces: 10, zeroBased: true });
+      faceLabels.push('10 (0-9)');
+      faceOptions.push({ faces: 10, zeroBased: false });
+      faceLabels.push('10 (1-10)');
+    } else {
+      faceOptions.push({ faces: f, zeroBased: false });
+      faceLabels.push(String(f));
+    }
+  }
+  var countLabels = ['1', '2', '3', '4', '5'];   // 初期値は1
+
+  var ratioEl = document.getElementById('ratio');
+  var rollBtn = document.getElementById('roll');
+  var logEl = document.getElementById('log');
+  var noteEl = document.getElementById('note');
+  var resRatioEl = document.getElementById('res-ratio');
+  var resRndEl = document.getElementById('res-rnd');
+  var resDiceEl = document.getElementById('res-dice');
+  var copyBtn = document.getElementById('copy');
+  var clearBtn = document.getElementById('clear');
+
+  // 比率: 左 >= 右 なら n-1、左 < 右 なら 1-n。いずれかが「-」なら null
+  function calcRatio() {
+    var a = valueOf(left), b = valueOf(right);
+    if (a === null || b === null) return null;
+    if (a >= b) return { n: a / b, leftSide: true };
+    return { n: b / a, leftSide: false };
+  }
+  function fmt(r, n) { return r.leftSide ? n + '-1' : '1-' + n; }
+  // nの小数点以下は丸めずに残す（表示は小数13桁まで、末尾の0は省く）
+  function trimmed(n) { return String(Number(n.toFixed(13))); }
+
+  function update() {
+    var r = calcRatio();
+    ratioEl.textContent = r ? fmt(r, trimmed(r.n)) : '-';
+    // 上段のドラムのどちらかが「-」のときRollは押せない
+    rollBtn.disabled = (left.index === 0 || right.index === 0);
+  }
+
+  // 上段のドラムを回したら、前回のRoll結果の表示を消す（比率とずれるため）
+  function onUpperChange() {
+    update();
+    resRatioEl.textContent = '';
+    resRndEl.textContent = '';
+    resDiceEl.textContent = '';
+  }
+
+  var left  = makeDrum(document.getElementById('left'),  valueLabels, 0, onUpperChange);
+  var right = makeDrum(document.getElementById('right'), valueLabels, 0, onUpperChange);
+  var faces = makeDrum(document.getElementById('faces'), faceLabels,  faceLabels.indexOf('6'), update);
+  var count = makeDrum(document.getElementById('count'), countLabels, 0, update);
+  update();
+
+  // ---- 履歴（ブラウザのlocalStorageに最大500行。新しいものが上） ----
+  var KEY = 'fraxCompactor.log.v1';
+  var MAX_LINES = 500;
+  var lines = [];
+  var storageOk = true;
+
+  try {
+    var raw = window.localStorage.getItem(KEY);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        lines = parsed.filter(function (x) { return typeof x === 'string'; }).slice(0, MAX_LINES);
+      }
+    }
+  } catch (e) { storageOk = false; }
+
+  function showLog() {
+    logEl.value = lines.join('\n');
+    logEl.scrollTop = 0;
+    noteEl.hidden = storageOk;
+    copyBtn.disabled = clearBtn.disabled = !lines.length;
+  }
+  function saveLog() {
+    try { window.localStorage.setItem(KEY, JSON.stringify(lines)); }
+    catch (e) { storageOk = false; }
+  }
+  showLog();
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function hhmmss(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); }
+
+  rollBtn.addEventListener('click', function () {
+    var r = calcRatio();
+    var opt = faceOptions[faces.index];
+    if (!r || !opt) return;
+
+    // 比率: nの小数部が乱数より大きければ切上げ、乱数以下なら切捨て
+    var rnd = Math.random();
+    var base = Math.floor(r.n);
+    var frac = r.n - base;
+    var rounded = (frac > rnd) ? base + 1 : base;
+
+    // ダイス（10面体は0-9でも1-10でも「d10」と書く）
+    var n = count.index + 1;
+    var results = [];
+    for (var i = 0; i < n; i++) {
+      var x = Math.floor(Math.random() * opt.faces);   // 0 〜 faces-1
+      results.push(opt.zeroBased ? x : x + 1);
+    }
+
+    var ratioText = fmt(r, rounded);
+    var rndText = rnd.toFixed(16);
+    var diceType = n + 'd' + opt.faces;
+
+    // Rollの次の行: 整数にした比率 / 乱数 / ダイスの種類: 結果
+    resRatioEl.textContent = ratioText;
+    resRndEl.textContent = rndText;
+    resDiceEl.textContent = diceType + ': ' + results.join(',');
+
+    // 1行: 比率,ダイスの種類と個数,ダイスの結果,乱数,タイムスタンプ
+    var line = [
+      ratioText,
+      diceType,
+      results.join(','),
+      rndText,
+      hhmmss(new Date())
+    ].join(',');
+
+    lines.unshift(line);
+    if (lines.length > MAX_LINES) lines.length = MAX_LINES;
+    saveLog();
+    showLog();
+  });
+
+  // ---- コピー（テキストエリア全体）と消去 ----
+  // クリップボードAPIが使えない環境（ローカルで開いた場合など）向けの代替
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; })
+        .catch(function () { return fallbackCopy(text); });
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  var copyTimer = null;
+  copyBtn.addEventListener('click', function () {
+    copyText(logEl.value).then(function (ok) {
+      copyBtn.textContent = ok ? 'Copied' : 'Copy failed';
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1600);
+    });
+  });
+
+  clearBtn.addEventListener('click', function () {
+    lines = [];
+    saveLog();
+    showLog();
+  });
+})();
+</script>
+</body>
+</html>
