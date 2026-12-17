@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PNGの角丸め</title>
+<style>
+:root{color-scheme:light dark;--bg:#e9ece6;--card:#fff;--ink:#1d2420;--sub:#56615a;--line:#b9c1b8;--accent:#2f6b4f;--on:#fff;--err:#a3361f}
+@media (prefers-color-scheme:dark){:root{--bg:#161b18;--card:#222a25;--ink:#e6ebe7;--sub:#a3b0a7;--line:#46534b;--accent:#8fd0ae;--on:#10201a;--err:#ff9c86}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,sans-serif}
+main{box-sizing:border-box;max-width:34rem;margin:2rem auto;padding:1.5rem;background:var(--card);border-radius:36px}
+h1{margin:0 0 1rem;font-size:1.5rem}
+label{display:block;margin-top:1.2rem;font-weight:600}
+input{font:inherit;color:inherit;max-width:100%}
+input[type=number]{width:7rem;padding:.3rem .6rem;border:1px solid var(--line);border-radius:8px;background:transparent}
+p.note{margin:.2rem 0 .5rem;color:var(--sub);font-size:.9rem}
+button,a.dl{display:inline-block;margin-top:1.5rem;padding:.6rem 2rem;border:0;border-radius:999px;background:var(--accent);color:var(--on);font:600 1rem system-ui,sans-serif;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#status{margin-top:1rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.err{color:var(--err)}
+</style>
+</head>
+<body>
+<main>
+<h1>PNGの四隅を丸める</h1>
+<label for="zip">ZIPファイル</label>
+<p class="note">PNG画像をまとめたZIPファイルを選んでください。PNG以外のファイルは処理されず、出力にも含まれません。</p>
+<input type="file" id="zip" accept=".zip">
+<label for="radius">円弧の半径（ピクセル）</label>
+<input type="number" id="radius" min="1" step="1" inputmode="numeric">
+<div><button id="run">実行</button></div>
+<div id="status" role="status"></div>
+<div id="result"></div>
+</main>
+<script>
+"use strict";
+const CRC = new Uint32Array(256).map((_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+function crc32(b) { let c = -1; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+const view = b => new DataView(b.buffer, b.byteOffset, b.byteLength);
+const ascii = s => Uint8Array.from(s, c => c.charCodeAt(0));
+function concat(list) {
+  const out = new Uint8Array(list.reduce((n, a) => n + a.length, 0));
+  let p = 0;
+  for (const a of list) { out.set(a, p); p += a.length; }
+  return out;
+}
+async function pipe(data, stream) {
+  return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(stream)).arrayBuffer());
+}
+
+/* ---------- ZIP ---------- */
+function readZip(buf) {
+  const v = view(buf);
+  let e = buf.length - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("ZIPファイルとして読み込めません。");
+  const count = v.getUint16(e + 10, true);
+  let p = v.getUint32(e + 16, true);
+  if (count === 0xffff || p === 0xffffffff) throw new Error("ZIP64形式には対応していません。ファイルを分けて圧縮してください。");
+  const entries = [];
+  for (let i = 0; i < count; i++) {
+    const flags = v.getUint16(p + 8, true), method = v.getUint16(p + 10, true);
+    const size = v.getUint32(p + 20, true), nameLen = v.getUint16(p + 28, true);
+    const local = v.getUint32(p + 42, true);
+    const nameBytes = buf.slice(p + 46, p + 46 + nameLen);
+    let name, utf8 = true;
+    try { name = new TextDecoder("utf-8", { fatal: true }).decode(nameBytes); }
+    catch { utf8 = false; name = new TextDecoder("shift_jis").decode(nameBytes); }
+    entries.push({
+      name, nameBytes, utf8: utf8 || !!(flags & 0x800),
+      time: v.getUint32(p + 12, true),
+      async data() {
+        if (flags & 1) throw new Error("パスワード付きのため読めません");
+        const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+        const raw = buf.subarray(start, start + size);
+        if (method === 0) return raw;
+        if (method === 8) return pipe(raw, new DecompressionStream("deflate-raw"));
+        throw new Error("未対応の圧縮方式です");
+      }
+    });
+    p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return entries;
+}
+function writeZip(files) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const crc = crc32(f.data), n = f.nameBytes.length;
+    const head = (len, sig, at) => {
+      const h = new Uint8Array(len), v = view(h);
+      v.setUint32(0, sig, true);
+      v.setUint16(at, 20, true);
+      v.setUint16(at + 2, f.utf8 ? 0x800 : 0, true);
+      v.setUint32(at + 6, f.time, true);
+      v.setUint32(at + 10, crc, true);
+      v.setUint32(at + 14, f.data.length, true);
+      v.setUint32(at + 18, f.data.length, true);
+      v.setUint16(at + 22, n, true);
+      return h;
+    };
+    const c = head(46, 0x02014b50, 6);
+    view(c).setUint16(4, 20, true);
+    view(c).setUint32(42, offset, true);
+    central.push(c, f.nameBytes);
+    parts.push(head(30, 0x04034b50, 4), f.nameBytes, f.data);
+    offset += 30 + n + f.data.length;
+  }
+  const dir = concat(central), end = new Uint8Array(22), v = view(end);
+  v.setUint32(0, 0x06054b50, true);
+  v.setUint16(8, files.length, true);
+  v.setUint16(10, files.length, true);
+  v.setUint32(12, dir.length, true);
+  v.setUint32(16, offset, true);
+  return [...parts, dir, end];
+}
+
+/* ---------- PNG ---------- */
+const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+const paeth = (a, b, c) => {
+  const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+};
+const predict = (type, a, b, c) => type === 1 ? a : type === 2 ? b : type === 3 ? (a + b) >> 1 : type === 4 ? paeth(a, b, c) : 0;
+
+async function decodePng(buf) {
+  if (!SIG.every((x, i) => buf[i] === x)) throw new Error("PNG形式ではありません");
+  const before = [], after = [], idat = [];
+  let ihdr, plte, trns;
+  for (let p = 8; p < buf.length;) {
+    const len = view(buf).getUint32(p);
+    const type = String.fromCharCode(...buf.subarray(p + 4, p + 8));
+    const data = buf.subarray(p + 8, p + 8 + len);
+    if (type === "IHDR") ihdr = data;
+    else if (type === "PLTE") plte = data;
+    else if (type === "tRNS") trns = data;
+    else if (type === "IDAT") idat.push(data);
+    else if (type === "acTL") throw new Error("アニメーションPNGには対応していません");
+    else if (type === "IEND") break;
+    else if (!["bKGD", "hIST", "sBIT"].includes(type)) (idat.length ? after : before).push([type, data]);
+    p += len + 12;
+  }
+  const w = view(ihdr).getUint32(0), h = view(ihdr).getUint32(4);
+  const depth = ihdr[8], color = ihdr[9], interlace = ihdr[12];
+  const samples = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[color];
+  const gray = color === 0 || color === 4;
+  const outDepth = depth === 16 ? 16 : 8;
+  const ch = gray ? 2 : 4, max = outDepth === 16 ? 65535 : 255;
+  const px = new (outDepth === 16 ? Uint16Array : Uint8Array)(w * h * ch);
+  const raw = await pipe(concat(idat), new DecompressionStream("deflate"));
+  const key = trns && (color === 0 || color === 2) ? Array.from({ length: samples }, (_, i) => view(trns).getUint16(i * 2)) : null;
+  const scale = color === 0 && depth < 8 ? 255 / ((1 << depth) - 1) : 1;
+  const passes = interlace ? [[0,0,8,8],[4,0,8,8],[0,4,4,8],[2,0,4,4],[0,2,2,4],[1,0,2,2],[0,1,1,2]] : [[0,0,1,1]];
+  const bpp = Math.max(1, (samples * depth) >> 3);
+  let pos = 0;
+  for (const [x0, y0, dx, dy] of passes) {
+    const pw = Math.ceil((w - x0) / dx), ph = Math.ceil((h - y0) / dy);
+    if (pw <= 0 || ph <= 0) continue;
+    const rowLen = Math.ceil(pw * samples * depth / 8);
+    let prev = new Uint8Array(rowLen);
+    for (let y = 0; y < ph; y++) {
+      const filter = raw[pos++], row = raw.slice(pos, pos + rowLen);
+      pos += rowLen;
+      for (let i = 0; i < rowLen; i++)
+        row[i] += predict(filter, i >= bpp ? row[i - bpp] : 0, prev[i], i >= bpp ? prev[i - bpp] : 0);
+      prev = row;
+      const sample = i => depth === 8 ? row[i] : depth === 16 ? (row[i * 2] << 8) | row[i * 2 + 1]
+        : (row[(i * depth) >> 3] >> (8 - depth - (i * depth) % 8)) & ((1 << depth) - 1);
+      for (let x = 0; x < pw; x++) {
+        const o = ((y0 + y * dy) * w + x0 + x * dx) * ch, s = x * samples;
+        if (color === 3) {
+          const k = sample(s);
+          px.set([plte[k * 3], plte[k * 3 + 1], plte[k * 3 + 2], trns && k < trns.length ? trns[k] : 255], o);
+          continue;
+        }
+        const colors = gray ? 1 : 3;
+        for (let j = 0; j < colors; j++) px[o + j] = sample(s + j) * scale;
+        px[o + colors] = samples > colors ? sample(s + colors)
+          : key && key.every((k, j) => sample(s + j) === k) ? 0 : max;
+      }
+    }
+  }
+  return { w, h, ch, depth: outDepth, color: gray ? 4 : 6, px, before, after };
+}
+
+function chunk(type, data) {
+  const c = new Uint8Array(data.length + 12);
+  view(c).setUint32(0, data.length);
+  c.set(ascii(type), 4);
+  c.set(data, 8);
+  view(c).setUint32(data.length + 8, crc32(c.subarray(4, data.length + 8)));
+  return c;
+}
+async function encodePng(img) {
+  const { w, h, ch, depth, px } = img;
+  const bpp = ch * depth / 8, rowLen = w * bpp;
+  const raw = new Uint8Array((rowLen + 1) * h);
+  let prev = new Uint8Array(rowLen);
+  const tries = [0, 1, 2, 3, 4].map(() => new Uint8Array(rowLen));
+  for (let y = 0; y < h; y++) {
+    const src = px.subarray(y * w * ch, (y + 1) * w * ch);
+    let row;
+    if (depth === 8) row = src;
+    else { row = new Uint8Array(rowLen); src.forEach((v, i) => { row[i * 2] = v >> 8; row[i * 2 + 1] = v; }); }
+    let best = 0, bestSum = Infinity;
+    for (let f = 0; f < 5; f++) {
+      let sum = 0;
+      for (let i = 0; i < rowLen; i++) {
+        const d = (row[i] - predict(f, i >= bpp ? row[i - bpp] : 0, prev[i], i >= bpp ? prev[i - bpp] : 0)) & 255;
+        tries[f][i] = d;
+        sum += d < 128 ? d : 256 - d;
+      }
+      if (sum < bestSum) { best = f; bestSum = sum; }
+    }
+    raw[y * (rowLen + 1)] = best;
+    raw.set(tries[best], y * (rowLen + 1) + 1);
+    prev = row;
+  }
+  const ihdr = new Uint8Array(13);
+  view(ihdr).setUint32(0, w);
+  view(ihdr).setUint32(4, h);
+  ihdr[8] = depth;
+  ihdr[9] = img.color;
+  const keep = list => list.map(([t, d]) => chunk(t, d));
+  return concat([Uint8Array.from(SIG), chunk("IHDR", ihdr), ...keep(img.before),
+    chunk("IDAT", await pipe(raw, new CompressionStream("deflate"))), ...keep(img.after), chunk("IEND", new Uint8Array(0))]);
+}
+
+/* ---------- 角丸め ---------- */
+// 左上の角について、各ピクセルが円の内側に入る割合（0〜1）
+function cornerMask(r) {
+  const mask = new Float32Array(r * r), N = 16;
+  for (let y = 0; y < r; y++) for (let x = 0; x < r; x++) {
+    const d = Math.hypot(r - x - .5, r - y - .5);
+    if (d <= r - .75) { mask[y * r + x] = 1; continue; }
+    if (d >= r + .75) continue;
+    let n = 0;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++)
+      if ((r - x - (i + .5) / N) ** 2 + (r - y - (j + .5) / N) ** 2 <= r * r) n++;
+    mask[y * r + x] = n / (N * N);
+  }
+  return mask;
+}
+function roundCorners({ w, h, ch, px }, r, mask) {
+  for (let y = 0; y < r; y++) for (let x = 0; x < r; x++) {
+    const m = mask[y * r + x];
+    if (m === 1) continue;
+    for (const [cx, cy] of [[x, y], [w - 1 - x, y], [x, h - 1 - y], [w - 1 - x, h - 1 - y]]) {
+      const a = (cy * w + cx) * ch + ch - 1;
+      px[a] = Math.round(px[a] * m);
+    }
+  }
+}
+
+async function processZip(buf, r, progress = () => {}) {
+  const entries = readZip(buf).filter(e => !e.name.endsWith("/") && !/(^|\/)(__MACOSX\/|\._|\.DS_Store$)/.test(e.name));
+  const done = [], skipped = [], errors = [];
+  let mask;
+  for (const [i, e] of entries.entries()) {
+    progress(i + 1, entries.length);
+    if (!/\.png$/i.test(e.name)) { skipped.push(e.name); continue; }
+    try {
+      const img = await decodePng(await e.data());
+      if (r * 2 > Math.min(img.w, img.h)) throw new Error(`半径が短辺の半分を超えています（${img.w}×${img.h}）`);
+      mask ||= cornerMask(r);
+      roundCorners(img, r, mask);
+      done.push({ ...e, data: await encodePng(img) });
+    } catch (err) { errors.push(`${e.name}: ${err.message}`); }
+  }
+  return { done, skipped, errors };
+}
+
+/* ---------- 画面 ---------- */
+if (typeof document !== "undefined") {
+  const $ = id => document.getElementById(id);
+  let url;
+  const clear = () => { if (url) URL.revokeObjectURL(url); url = null; $("result").textContent = ""; $("status").textContent = ""; };
+  const say = (text, cls) => {
+    const p = document.createElement("div");
+    p.textContent = text;
+    if (cls) p.className = cls;
+    $("status").append(p);
+  };
+  $("zip").onchange = $("radius").oninput = clear;
+  $("run").onclick = async () => {
+    clear();
+    const file = $("zip").files[0], r = Number($("radius").value);
+    if (!file) return say("ZIPファイルを選んでください。", "err");
+    if (!Number.isInteger(r) || r < 1) return say("半径は1以上の整数で入力してください。", "err");
+    const lock = v => $("run").disabled = $("zip").disabled = $("radius").disabled = v;
+    lock(true);
+    try {
+      const { done, skipped, errors } = await processZip(new Uint8Array(await file.arrayBuffer()), r, async (i, n) => {
+        $("status").textContent = `処理中 ${i} / ${n}`;
+      });
+      $("status").textContent = "";
+      say(done.length ? `${done.length}枚の画像を処理しました。` : "処理できるPNG画像がありませんでした。");
+      if (errors.length) say(`\nエラー（出力に含まれません）\n${errors.join("\n")}`, "err");
+      if (skipped.length) say(`\nスキップしたファイル\n${skipped.join("\n")}`);
+      if (done.length) {
+        url = URL.createObjectURL(new Blob(writeZip(done), { type: "application/zip" }));
+        const a = document.createElement("a");
+        a.className = "dl";
+        a.href = url;
+        a.download = file.name.replace(/\.zip$/i, "") + "_rounded.zip";
+        a.textContent = `${a.download} をダウンロード`;
+        $("result").append(a);
+      }
+    } catch (err) {
+      $("status").textContent = "";
+      say(err.message, "err");
+    }
+    lock(false);
+  };
+}
+</script>
+</body>
+</html>
