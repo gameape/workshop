@@ -3,4 +3,4 @@
 
 - [Frax Capacitor](https://gameape.github.io/workshop/fraxcapacitor/)：戦闘比を小数点以下の端数の大きさに応じてランダムに切り上げるか、切り捨てるかを決定します。
 - [Image Trimmer](https://gameape.github.io/workshop/image_trimmer/)：コマやカード、タイルなどの画像をZIPでまとめてアップロードすると、指定した大きさにトリミングして、PowerPoint形式のスライドに並べます。
-- [PNGの角丸め](https://gameape.github.io/workshop/round_corners/)：PNG画像の四隅を半径を指定して丸めます。
+- [画像の四隅を丸める](https://gameape.github.io/workshop/round_corners/)：PNG画像の四隅を半径を指定して丸めます。
