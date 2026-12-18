@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PNGの角丸め</title>
+<title>画像の四隅を丸める</title>
 <style>
 :root{color-scheme:light dark;--bg:#e9ece6;--card:#fff;--ink:#1d2420;--sub:#56615a;--line:#b9c1b8;--accent:#2f6b4f;--on:#fff;--err:#a3361f}
 @media (prefers-color-scheme:dark){:root{--bg:#161b18;--card:#222a25;--ink:#e6ebe7;--sub:#a3b0a7;--line:#46534b;--accent:#8fd0ae;--on:#10201a;--err:#ff9c86}}
@@ -19,19 +19,37 @@ button:disabled{opacity:.5;cursor:wait}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 #status{margin-top:1rem;white-space:pre-wrap;overflow-wrap:anywhere}
 .err{color:var(--err)}
+.row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
+input[type=text]{font:inherit;width:6rem;padding:.3rem .6rem;border:1px solid var(--line);border-radius:8px;background:transparent}
+.row button,.row a.dl{margin-top:1rem}
+#preview{margin-top:1rem}
+#frame{max-height:80vh;overflow:auto;border:1px solid var(--line);background:repeating-conic-gradient(#bbb 0 25%,#eee 0 50%) 0 0/20px 20px}
+canvas[hidden]{display:none}
+canvas{display:block;margin:auto;max-width:100%;max-height:78vh}
+#frame.full canvas{max-width:none;max-height:none}
 </style>
 </head>
 <body>
 <main>
-<h1>PNGの四隅を丸める</h1>
-<label for="zip">ZIPファイル</label>
-<p class="note">PNG画像をまとめたZIPファイルを選んでください。PNG以外のファイルは処理されず、出力にも含まれません。</p>
-<input type="file" id="zip" accept=".zip">
-<label for="radius">円弧の半径（ピクセル）</label>
-<input type="number" id="radius" min="1" step="1" inputmode="numeric">
-<div><button id="run">実行</button></div>
+<h1>画像の四隅を丸める</h1>
+<p>PNG画像をまとめたZIPファイルをアップロードしてください</p>
+<p class="note">PNG以外のファイルは処理されず、出力にも含まれません。</p>
+<input type="file" id="zip" accept=".zip" aria-label="ZIPファイル">
+<label for="border">縁の太さ（ピクセル、0で縁なし）</label>
+<input type="number" id="border" min="0" step="1" value="0" inputmode="numeric">
+<label for="color">縁の色</label>
+<div class="row"><input type="color" id="color" value="#000000"><input type="text" id="hex" value="#000000" aria-label="カラーコード" maxlength="7"></div>
+<label for="radius">角のR（ピクセル）</label>
+<input type="number" id="radius" min="0" step="1" value="36" inputmode="numeric">
+<div class="row"><button id="show">プレビュー</button><button id="run">実行</button></div>
 <div id="status" role="status"></div>
 <div id="result"></div>
+<section id="preview" hidden>
+<div class="row"><button id="prev">前へ</button><button id="next">次へ</button><label><input type="checkbox" id="full"> 原寸表示</label></div>
+<p id="info" class="note"></p>
+<div id="warn" class="err" role="status"></div>
+<div id="frame"><canvas id="canvas"></canvas></div>
+</section>
 </main>
 <script>
 "use strict";
@@ -253,20 +271,44 @@ function roundCorners({ w, h, ch, px }, r, mask) {
   }
 }
 
-async function processZip(buf, r, progress = () => {}) {
-  const entries = readZip(buf).filter(e => !e.name.endsWith("/") && !/(^|\/)(__MACOSX\/|\._|\.DS_Store$)/.test(e.name));
-  const done = [], skipped = [], errors = [];
-  let mask;
-  for (const [i, e] of entries.entries()) {
-    progress(i + 1, entries.length);
-    if (!/\.png$/i.test(e.name)) { skipped.push(e.name); continue; }
-    try {
-      const img = await decodePng(await e.data());
-      if (r * 2 > Math.min(img.w, img.h)) throw new Error(`半径が短辺の半分を超えています（${img.w}×${img.h}）`);
-      mask ||= cornerMask(r);
-      roundCorners(img, r, mask);
-      done.push({ ...e, data: await encodePng(img) });
-    } catch (err) { errors.push(`${e.name}: ${err.message}`); }
+// 元の画像の外側に縁を足した新しい画像を作る
+function addBorder(img, bw, rgb) {
+  let { w, h, ch, px, depth, color, before } = img;
+  if (bw && ch === 2 && !(rgb[0] === rgb[1] && rgb[1] === rgb[2])) {
+    const c = new px.constructor(w * h * 4);
+    for (let i = 0; i < w * h; i++) c.set([px[i * 2], px[i * 2], px[i * 2], px[i * 2 + 1]], i * 4);
+    px = c; ch = 4; color = 6;
+    before = before.filter(([t]) => t !== "iCCP");
+  }
+  const W = w + bw * 2, H = h + bw * 2, out = new px.constructor(W * H * ch);
+  if (bw) {
+    const k = depth === 16 ? 257 : 1;
+    const dot = (ch === 2 ? [rgb[0], 255] : [...rgb, 255]).map(v => v * k);
+    for (let i = 0; i < out.length; i += ch) out.set(dot, i);
+  }
+  for (let y = 0; y < h; y++) out.set(px.subarray(y * w * ch, (y + 1) * w * ch), ((y + bw) * W + bw) * ch);
+  return { ...img, w: W, h: H, ch, color, before, px: out };
+}
+let lastMask;
+function finish(src, { bw, rgb, r }) {
+  const img = addBorder(src, bw, rgb);
+  if (r * 2 > Math.min(img.w, img.h)) throw new Error(`Rが短辺の半分を超えています（${img.w}×${img.h}）`);
+  if (lastMask?.r !== r) lastMask = { r, mask: cornerMask(r) };
+  roundCorners(img, r, lastMask.mask);
+  return img;
+}
+const cutsContent = ({ bw, r }) => bw > 0 && r > bw && (r - bw) * Math.SQRT2 > r;
+
+function listZip(buf) {
+  const all = readZip(buf).filter(e => !e.name.endsWith("/") && !/(^|\/)(__MACOSX\/|\._|\.DS_Store$)/.test(e.name));
+  return { pngs: all.filter(e => /\.png$/i.test(e.name)), skipped: all.filter(e => !/\.png$/i.test(e.name)).map(e => e.name) };
+}
+async function processZip({ pngs, skipped }, opt, progress = () => {}) {
+  const done = [], errors = [];
+  for (const [i, e] of pngs.entries()) {
+    progress(i + 1, pngs.length);
+    try { done.push({ ...e, data: await encodePng(finish(await decodePng(await e.data()), opt)) }); }
+    catch (err) { errors.push(`${e.name}: ${err.message}`); }
   }
   return { done, skipped, errors };
 }
@@ -274,36 +316,98 @@ async function processZip(buf, r, progress = () => {}) {
 /* ---------- 画面 ---------- */
 if (typeof document !== "undefined") {
   const $ = id => document.getElementById(id);
-  let url;
-  const clear = () => { if (url) URL.revokeObjectURL(url); url = null; $("result").textContent = ""; $("status").textContent = ""; };
+  let url, zip, index = 0, cache, ticket = 0, timer, busy = false;
   const say = (text, cls) => {
-    const p = document.createElement("div");
-    p.textContent = text;
-    if (cls) p.className = cls;
-    $("status").append(p);
+    const d = document.createElement("div");
+    d.textContent = text;
+    if (cls) d.className = cls;
+    $("status").append(d);
   };
-  $("zip").onchange = $("radius").oninput = clear;
+  const clear = () => { if (url) URL.revokeObjectURL(url); url = null; $("result").textContent = ""; $("status").textContent = ""; };
+  const options = () => {
+    const num = id => $(id).value === "" ? NaN : Number($(id).value);
+    const bw = num("border"), r = num("radius"), hex = $("hex").value;
+    if (!Number.isInteger(bw) || bw < 0 || bw > 2000) throw new Error("縁の太さは0〜2000の整数で入力してください。");
+    if (!Number.isInteger(r) || r < 0) throw new Error("角のRは0以上の整数で入力してください。");
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) throw new Error("色は#000000の形で入力してください。");
+    return { bw, r, rgb: [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)) };
+  };
+  async function load() {
+    if (zip) return zip;
+    const file = $("zip").files[0];
+    if (!file) throw new Error("ZIPファイルをアップロードしてください。");
+    if (!/\.zip$/i.test(file.name)) throw new Error(`${file.name} はZIPではありません。PNG画像はZIPにまとめてからアップロードしてください。`);
+    return zip = listZip(new Uint8Array(await file.arrayBuffer()));
+  }
+  const listSkipped = () => { if (zip.skipped.length) say(`除外したファイル（PNG以外）\n${zip.skipped.join("\n")}`); };
+
+  async function draw() {
+    const mine = ++ticket, i = index, n = zip.pngs.length, e = zip.pngs[i];
+    $("prev").disabled = i === 0;
+    $("next").disabled = i === n - 1;
+    $("info").textContent = `${i + 1} / ${n}　${e.name}`;
+    try {
+      const opt = options();
+      if (cache?.e !== e) cache = { e, img: decodePng(await e.data()) };
+      const img = finish(await cache.img, opt);
+      if (mine !== ticket) return;
+      const { w, h, ch, px } = img, k = img.depth === 16 ? 257 : 1;
+      const rgba = new Uint8ClampedArray(w * h * 4);
+      for (let p = 0; p < w * h; p++)
+        for (let j = 0; j < 4; j++) rgba[p * 4 + j] = px[p * ch + (ch === 4 ? j : j === 3 ? 1 : 0)] / k;
+      $("canvas").width = w;
+      $("canvas").height = h;
+      $("canvas").getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
+      $("canvas").hidden = false;
+      $("info").textContent += `（出力 ${w}×${h}）`;
+      $("warn").textContent = cutsContent(opt) ? `Rが大きいため、中身の角が削れます。Rを${Math.floor(opt.bw * (2 + Math.SQRT2))}以下にするか、縁を太くしてください。` : "";
+    } catch (err) {
+      if (mine !== ticket) return;
+      $("canvas").hidden = true;
+      $("warn").textContent = err.message;
+    }
+  }
+  const changed = () => {
+    if (busy) return;
+    clear();
+    if (zip && !$("preview").hidden) { listSkipped(); clearTimeout(timer); timer = setTimeout(draw, 150); }
+  };
+  $("zip").onchange = () => { clear(); zip = cache = null; index = 0; ticket++; $("preview").hidden = true; };
+  $("color").oninput = () => { $("hex").value = $("color").value; changed(); };
+  $("hex").oninput = () => { if (/^#[0-9a-f]{6}$/i.test($("hex").value)) $("color").value = $("hex").value; changed(); };
+  $("border").oninput = $("radius").oninput = changed;
+  $("full").onchange = () => $("frame").classList.toggle("full", $("full").checked);
+  $("prev").onclick = () => { index--; draw(); };
+  $("next").onclick = () => { index++; draw(); };
+  $("show").onclick = async () => {
+    clear();
+    try {
+      await load();
+      listSkipped();
+      if (!zip.pngs.length) return say("PNG画像が見つかりません。", "err");
+      $("preview").hidden = false;
+      await draw();
+    } catch (err) { say(err.message, "err"); }
+  };
   $("run").onclick = async () => {
     clear();
-    const file = $("zip").files[0], r = Number($("radius").value);
-    if (!file) return say("ZIPファイルを選んでください。", "err");
-    if (!Number.isInteger(r) || r < 1) return say("半径は1以上の整数で入力してください。", "err");
-    const lock = v => $("run").disabled = $("zip").disabled = $("radius").disabled = v;
-    lock(true);
+    const lock = v => { busy = v; for (const id of ["run", "show", "zip", "border", "color", "hex", "radius"]) $(id).disabled = v; };
     try {
-      const { done, skipped, errors } = await processZip(new Uint8Array(await file.arrayBuffer()), r, async (i, n) => {
-        $("status").textContent = `処理中 ${i} / ${n}`;
-      });
+      const opt = options();
+      lock(true);
+      await load();
+      const { done, skipped, errors } = await processZip(zip, opt, (i, n) => { $("status").textContent = `処理中 ${i} / ${n}`; });
       $("status").textContent = "";
       say(done.length ? `${done.length}枚の画像を処理しました。` : "処理できるPNG画像がありませんでした。");
-      if (errors.length) say(`\nエラー（出力に含まれません）\n${errors.join("\n")}`, "err");
-      if (skipped.length) say(`\nスキップしたファイル\n${skipped.join("\n")}`);
+      if (done.length && cutsContent(opt)) say("Rが大きいため、中身の角が削れています。", "err");
+      if (errors.length) say(`エラー（出力に含まれません）\n${errors.join("\n")}`, "err");
+      listSkipped();
       if (done.length) {
         url = URL.createObjectURL(new Blob(writeZip(done), { type: "application/zip" }));
         const a = document.createElement("a");
         a.className = "dl";
         a.href = url;
-        a.download = file.name.replace(/\.zip$/i, "") + "_rounded.zip";
+        a.download = $("zip").files[0].name.replace(/\.zip$/i, "") + "_rounded.zip";
         a.textContent = `${a.download} をダウンロード`;
         $("result").append(a);
       }
