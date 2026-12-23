@@ -44,6 +44,8 @@ button:disabled{opacity:.55;cursor:progress}
 .box p{margin:0}
 .box p+p{margin-top:.4rem}
 .dl{display:inline-block;margin-top:.5rem;font-weight:700;font-size:1.05rem;color:var(--accent);word-break:break-all}
+.sep{border:0;border-top:1px solid var(--line);margin:0 0 1.35rem}
+.opt{font-weight:400;color:var(--sub);font-size:.85rem;margin-left:.4rem}
 .note{color:var(--sub);font-size:.82rem;margin-top:1.6rem}
 </style>
 </head>
@@ -82,6 +84,49 @@ button:disabled{opacity:.55;cursor:progress}
       <span class="hint">この個数で折り返し、最後の行は左づめに置きます</span>
       <input type="number" id="cols" inputmode="numeric" min="1" step="1">
       <p class="fe" id="e-cols" role="alert"></p>
+    </div>
+
+    <hr class="sep">
+
+    <div class="field">
+      <label for="ov">重ねる画像<span class="opt">（任意）</span></label>
+      <span class="hint">選ぶと、ZIPの画像1枚ごとにこの画像を重ねて、2枚を1つのグループにします。選ばなければ、グループは作りません</span>
+      <input type="file" id="ov" accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp">
+      <p class="fe" id="e-ov" role="alert"></p>
+    </div>
+
+    <div class="field">
+      <span class="label">重ねる画像のトリミング（ポイント）</span>
+      <span class="hint">左上から、この大きさだけを表示します</span>
+      <div class="pair">
+        <div class="field">
+          <label for="ow">横</label>
+          <input type="number" id="ow" inputmode="decimal" min="0" step="any">
+          <p class="fe" id="e-ow" role="alert"></p>
+        </div>
+        <div class="field">
+          <label for="oh">縦</label>
+          <input type="number" id="oh" inputmode="decimal" min="0" step="any">
+          <p class="fe" id="e-oh" role="alert"></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="field">
+      <span class="label">重ねる位置（ポイント）</span>
+      <span class="hint">下の画像の左上を(0, 0)として、右と下がプラスです。マイナスや小数も入れられます</span>
+      <div class="pair">
+        <div class="field">
+          <label for="ox">X</label>
+          <input type="number" id="ox" inputmode="decimal" step="any">
+          <p class="fe" id="e-ox" role="alert"></p>
+        </div>
+        <div class="field">
+          <label for="oy">Y</label>
+          <input type="number" id="oy" inputmode="decimal" step="any">
+          <p class="fe" id="e-oy" role="alert"></p>
+        </div>
+      </div>
     </div>
 
     <button type="submit" id="run">実行</button>
@@ -127,7 +172,8 @@ function setFieldError(id, msg){
   var el = $(id);
   if (msg) el.setAttribute("aria-invalid", "true"); else el.removeAttribute("aria-invalid");
 }
-function clearErrors(){ ["zip","cw","ch","cols"].forEach(function(k){ setFieldError(k, ""); }); }
+var FIELD_IDS = ["zip","cw","ch","cols","ov","ow","oh","ox","oy"];
+function clearErrors(){ FIELD_IDS.forEach(function(k){ setFieldError(k, ""); }); }
 function box(kind, html){ statusEl.innerHTML = '<div class="box ' + kind + '">' + html + '</div>'; }
 function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 function fmt(n){ return String(Math.round(n * 100) / 100); }
@@ -135,7 +181,7 @@ function tick(){ return new Promise(function(r){ setTimeout(r, 0); }); }
 
 function UserError(msg){ this.message = msg; }
 
-["zip","cw","ch","cols"].forEach(function(id){
+FIELD_IDS.forEach(function(id){
   $(id).addEventListener("input", function(){ setFieldError(id, ""); });
 });
 
@@ -159,8 +205,19 @@ async function run(){
   if (!(cols >= 1) || Math.floor(cols) !== cols){
     setFieldError("cols", $("cols").value === "" ? "横に並べる個数を入力してください。" : "1以上の整数を入力してください。"); bad = true;
   }
+  var ovFile = $("ov").files[0] || null;
+  var ov = null;
+  if (ovFile){
+    var ow = parseFloat($("ow").value), oh = parseFloat($("oh").value);
+    var ox = parseFloat($("ox").value), oy = parseFloat($("oy").value);
+    if (!(ow > 0)){ setFieldError("ow", $("ow").value === "" ? "横のポイント数を入力してください。" : "0より大きい数を入力してください。"); bad = true; }
+    if (!(oh > 0)){ setFieldError("oh", $("oh").value === "" ? "縦のポイント数を入力してください。" : "0より大きい数を入力してください。"); bad = true; }
+    if (isNaN(ox)){ setFieldError("ox", "Xの位置を入力してください（0でも構いません）。"); bad = true; }
+    if (isNaN(oy)){ setFieldError("oy", "Yの位置を入力してください（0でも構いません）。"); bad = true; }
+    ov = {file:ovFile, w:ow, h:oh, x:ox, y:oy};
+  }
   if (bad){
-    var first = ["zip","cw","ch","cols"].filter(function(k){ return $(k).getAttribute("aria-invalid"); })[0];
+    var first = FIELD_IDS.filter(function(k){ return $(k).getAttribute("aria-invalid"); })[0];
     $(first).focus();
     return;
   }
@@ -170,12 +227,13 @@ async function run(){
   try{
     box("busy", "<p>ZIPを読み込んでいます…</p>");
     await tick();
-    var result = await build(file, cw, ch, cols);
+    var result = await build(file, cw, ch, cols, ov);
     lastUrl = URL.createObjectURL(result.blob);
     var size = result.blob.size;
     var sizeText = size >= 1048576 ? (size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(size / 1024)) + " KB";
     statusEl.innerHTML = '<div class="box done">' +
       '<p>画像 ' + result.n + ' 枚を ' + result.usedCols + ' 列 × ' + result.rows + ' 行に並べました。' +
+      (result.grouped ? '各画像に「' + esc(result.ovName) + '」を重ねて、' + result.n + ' 個のグループにしました。' : '') +
       'スライドの大きさは ' + fmt(result.slideW) + ' × ' + fmt(result.slideH) + ' ポイントです。</p>' +
       '<a class="dl" href="' + lastUrl + '" download="' + esc(result.name) + '">' + esc(result.name) + ' をダウンロード（' + sizeText + '）</a>' +
       '</div>';
@@ -210,7 +268,7 @@ function bitmapToPng(bmp){
 }
 
 // ---------- メイン処理 ----------
-async function build(file, cw, ch, cols){
+async function build(file, cw, ch, cols, ov){
   var zip;
   try{ zip = await JSZip.loadAsync(file); }
   catch(e){ throw new UserError("<p>ZIPファイルとして読み込めませんでした。ファイルを確認してください。</p>"); }
@@ -269,6 +327,27 @@ async function build(file, cw, ch, cols){
       " 枚あります。トリミングのサイズを小さくしてください。</p><ul>" + list + "</ul>" + more);
   }
 
+  // 重ねる画像の読み込みとサイズ確認
+  var ovImg = null;
+  if (ov){
+    var om = /\.([^.]+)$/.exec(ov.file.name);
+    var oext = om ? om[1].toLowerCase() : "";
+    if (!EXT_OK[oext]){
+      throw new UserError("<p>重ねる画像の形式に対応していません（jpg・jpeg・png・gif・webp）: " + esc(ov.file.name) + "</p>");
+    }
+    var obytes = new Uint8Array(await ov.file.arrayBuffer());
+    var obmp;
+    try{ obmp = await decode(new Blob([obytes])); }
+    catch(err){ throw new UserError("<p>重ねる画像を読み込めませんでした: " + esc(ov.file.name) + "</p>"); }
+    if (oext === "webp"){ obytes = await bitmapToPng(obmp); oext = "png"; }
+    var ow0 = obmp.width, oh0 = obmp.height;
+    if (obmp.close) obmp.close();
+    if (ov.w > ow0 || ov.h > oh0){
+      throw new UserError("<p>重ねる画像のトリミング指定（横 " + fmt(ov.w) + " × 縦 " + fmt(ov.h) + "）が元画像（" + ow0 + "×" + oh0 + "）より大きいです。トリミングのサイズを小さくしてください。</p>");
+    }
+    ovImg = {name:ov.file.name, ext:oext, bytes:obytes, w:ow0, h:oh0};
+  }
+
   box("busy", "<p>PowerPointファイルを作っています…</p>");
   await tick();
 
@@ -283,21 +362,48 @@ async function build(file, cw, ch, cols){
   // スライドXML
   var pics = "", rels = "";
   var exts = {};
-  for (var k = 0; k < n; k++){
-    var im = imgs[k];
-    var col = k % usedCols, row = Math.floor(k / usedCols);
-    var x = edgeX(col), y = edgeY(row);
-    var cx = edgeX(col + 1) - x, cy = edgeY(row + 1) - y;
-    var r = Math.round((1 - cw / im.w) * 100000), b = Math.round((1 - ch / im.h) * 100000);
-    var rid = "rId" + (k + 2);
-    exts[im.ext] = 1;
-    rels += '<Relationship Id="' + rid + '" Type="' + REL + 'image" Target="../media/image' + (k + 1) + '.' + im.ext + '"/>';
-    pics += '<p:pic><p:nvPicPr><p:cNvPr id="' + (k + 2) + '" name="' + esc(im.name) + '"/>' +
+  var nextId = 2;
+  var ovRid = "rId" + (n + 2);
+  function picXml(id, name, rid, im, cropW, cropH, x, y, cx, cy){
+    var r = Math.round((1 - cropW / im.w) * 100000), b = Math.round((1 - cropH / im.h) * 100000);
+    return '<p:pic><p:nvPicPr><p:cNvPr id="' + id + '" name="' + esc(name) + '"/>' +
       '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>' +
       '<p:blipFill><a:blip r:embed="' + rid + '"/><a:srcRect' + (r ? ' r="' + r + '"' : '') + (b ? ' b="' + b + '"' : '') + '/>' +
       '<a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
       '<p:spPr><a:xfrm><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>' +
       '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  }
+  var ovOffX = 0, ovOffY = 0, ovCx = 0, ovCy = 0;
+  if (ovImg){
+    ovOffX = Math.round(ov.x * EMU); ovOffY = Math.round(ov.y * EMU);
+    ovCx = Math.round(ov.w * EMU); ovCy = Math.round(ov.h * EMU);
+    exts[ovImg.ext] = 1;
+    rels += '<Relationship Id="' + ovRid + '" Type="' + REL + 'image" Target="../media/image' + (n + 1) + '.' + ovImg.ext + '"/>';
+  }
+  for (var k = 0; k < n; k++){
+    var im = imgs[k];
+    var col = k % usedCols, row = Math.floor(k / usedCols);
+    var x = edgeX(col), y = edgeY(row);
+    var cx = edgeX(col + 1) - x, cy = edgeY(row + 1) - y;
+    var rid = "rId" + (k + 2);
+    exts[im.ext] = 1;
+    rels += '<Relationship Id="' + rid + '" Type="' + REL + 'image" Target="../media/image' + (k + 1) + '.' + im.ext + '"/>';
+    if (!ovImg){
+      pics += picXml(nextId++, im.name, rid, im, cw, ch, x, y, cx, cy);
+    }else{
+      // 下の画像＋重ねる画像を1つのグループにする（グループの枠は2枚をちょうど囲む）
+      var gid = nextId++;
+      var ox0 = x + ovOffX, oy0 = y + ovOffY;
+      var gx0 = Math.min(x, ox0), gy0 = Math.min(y, oy0);
+      var gx1 = Math.max(x + cx, ox0 + ovCx), gy1 = Math.max(y + cy, oy0 + ovCy);
+      var gxf = '<a:xfrm><a:off x="' + gx0 + '" y="' + gy0 + '"/><a:ext cx="' + (gx1 - gx0) + '" cy="' + (gy1 - gy0) + '"/>' +
+                '<a:chOff x="' + gx0 + '" y="' + gy0 + '"/><a:chExt cx="' + (gx1 - gx0) + '" cy="' + (gy1 - gy0) + '"/></a:xfrm>';
+      pics += '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="' + gid + '" name="' + esc("グループ " + (k + 1)) + '"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+        '<p:grpSpPr>' + gxf + '</p:grpSpPr>' +
+        picXml(nextId++, im.name, rid, im, cw, ch, x, y, cx, cy) +
+        picXml(nextId++, ovImg.name, ovRid, ovImg, ov.w, ov.h, ox0, oy0, ovCx, ovCy) +
+        '</p:grpSp>';
+    }
   }
 
   var X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -377,6 +483,10 @@ async function build(file, cw, ch, cols){
     out.file("ppt/media/image" + (m + 1) + "." + imgs[m].ext, imgs[m].bytes, {compression:"STORE"});
   }
 
+  if (ovImg){
+    out.file("ppt/media/image" + (n + 1) + "." + ovImg.ext, ovImg.bytes, {compression:"STORE"});
+  }
+
   var blob = await out.generateAsync({
     type:"blob",
     mimeType:"application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -384,7 +494,7 @@ async function build(file, cw, ch, cols){
   });
 
   var name = file.name.replace(/\.zip$/i, "") + ".pptx";
-  return {blob:blob, name:name, n:n, usedCols:usedCols, rows:rows, slideW:slideW, slideH:slideH};
+  return {blob:blob, name:name, n:n, usedCols:usedCols, rows:rows, slideW:slideW, slideH:slideH, grouped:!!ovImg, ovName:ovImg ? ovImg.name : ""};
 }
 
 })();
