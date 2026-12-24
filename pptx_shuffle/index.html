@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PowerPoint 画像シャッフル</title>
+<style>
+:root{color-scheme:light;--bg:#eef1ee;--card:#fff;--ink:#17241d;--felt:#1f6a48;--sub:#56665d}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101813;--card:#1a261f;--ink:#e8efe9;--felt:#72c29b;--sub:#9fb0a6}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,"Hiragino Sans","Yu Gothic UI",sans-serif}
+main{max-width:34rem;margin:0 auto;padding:2.5rem 1rem}
+h1{font-size:1.5rem;margin:0 0 .5rem}
+p{color:var(--sub)}
+label{display:block;background:var(--card);border:2px dashed var(--felt);border-radius:12px;padding:1.5rem;cursor:pointer}
+input{display:block;margin-top:.75rem;max-width:100%}
+#status{white-space:pre-line;color:var(--ink)}
+a{display:inline-block;background:var(--felt);color:var(--card);padding:.7rem 1.2rem;border-radius:8px;text-decoration:none;font-weight:700}
+a[hidden]{display:none}
+fieldset{border:0;padding:0;margin:1.25rem 0}
+.opt{display:inline-block;background:none;border:0;padding:0;margin:0 1rem .75rem 0}
+.opt input{display:inline;margin:0 .4rem 0 0}
+.opt input[type=number]{width:6rem;margin:0 0 0 .4rem;font:inherit}
+button{font:inherit;font-weight:700;padding:.7rem 1.6rem;border-radius:8px;border:2px solid var(--felt);background:var(--card);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+</style>
+</head>
+<body>
+<main>
+<h1>PowerPoint 画像シャッフル</h1>
+<p>スライドごとに、画像とグループを中央に揃えて重なり順を混ぜます。グループ内の画像は左上揃えになります。ファイルは外部に送信されません。</p>
+<label>PowerPointファイル（.pptx）を選んでください
+<input type="file" id="file" accept=".pptx">
+</label>
+<fieldset id="opts">
+<p>重ねるときに、1個ごとにずらす量（ポイント）。正の値は右・下、負の値は左・上です。</p>
+<label class="opt">X<input type="number" id="dx" value="0" step="any"></label>
+<label class="opt">Y<input type="number" id="dy" value="0" step="any"></label>
+<br>
+<label class="opt"><input type="checkbox" id="crop">トリミング位置を0,0にする</label>
+</fieldset>
+<p><button type="button" id="run" disabled>シャッフル</button></p>
+<p id="status" role="status"></p>
+<a id="dl" hidden></a>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+const kids = (el, ns, name) => el ? [...el.children].filter(c => c.namespaceURI === ns && c.localName === name) : [];
+const kid = (el, ns, name) => kids(el, ns, name)[0];
+const num = (el, attr) => Number(el.getAttribute(attr) || 0);
+
+/* mc:AlternateContent は中の実体（Choice と Fallback）を返す */
+function variants(el) {
+  if (el.namespaceURI === MC && el.localName === "AlternateContent")
+    return [...el.children].map(c => c.firstElementChild).filter(Boolean);
+  return [el];
+}
+
+/* 画像、または画像を含むグループか（動画・音声は除く） */
+function isTarget(el) {
+  const v = variants(el)[0];
+  if (!v || v.namespaceURI !== P) return false;
+  if (v.localName === "pic")
+    return !v.getElementsByTagNameNS(A, "videoFile").length &&
+           !v.getElementsByTagNameNS(A, "audioFile").length;
+  return v.localName === "grpSp" && [...v.children].some(isTarget);
+}
+
+function getXfrm(el) {
+  if (el.localName === "graphicFrame") return kid(el, P, "xfrm");
+  const pr = kid(el, P, el.localName === "grpSp" ? "grpSpPr" : "spPr");
+  return kid(pr, A, "xfrm");
+}
+
+/* 画面上の外枠。90度前後の回転は縦横を入れ替える */
+function box(xf) {
+  const off = kid(xf, A, "off"), ext = kid(xf, A, "ext");
+  const x = num(off, "x"), y = num(off, "y"), cx = num(ext, "cx"), cy = num(ext, "cy");
+  const r = (num(xf, "rot") / 60000 % 180 + 180) % 180;
+  const swap = r >= 45 && r < 135;
+  const w = swap ? cy : cx, h = swap ? cx : cy;
+  return { x: x + (cx - w) / 2, y: y + (cy - h) / 2, w, h };
+}
+
+function setPoint(node, x, y) {
+  node.setAttribute("x", Math.round(x));
+  node.setAttribute("y", Math.round(y));
+}
+
+/* グループ内の画像を左上揃えにして、グループの外枠を計算し直す */
+function alignGroup(group) {
+  const children = [...group.children].filter(c => !["nvGrpSpPr", "grpSpPr", "extLst"].includes(c.localName));
+  const targets = children.filter(isTarget);
+  targets.forEach(t => variants(t).forEach(v => { if (v.localName === "grpSp") alignGroup(v); }));
+
+  const items = targets.flatMap(t => variants(t)).map(v => ({ v, xf: getXfrm(v) })).filter(i => i.xf);
+  if (!items.length) return;
+  const left = Math.min(...items.map(i => box(i.xf).x));
+  const top = Math.min(...items.map(i => box(i.xf).y));
+  items.forEach(({ xf }) => {
+    const b = box(xf), off = kid(xf, A, "off");
+    setPoint(off, num(off, "x") + left - b.x, num(off, "y") + top - b.y);
+  });
+
+  const gx = getXfrm(group);
+  if (!gx) return;
+  const ext = kid(gx, A, "ext"), chOff = kid(gx, A, "chOff"), chExt = kid(gx, A, "chExt");
+  const sx = num(chExt, "cx") ? num(ext, "cx") / num(chExt, "cx") : 1;
+  const sy = num(chExt, "cy") ? num(ext, "cy") / num(chExt, "cy") : 1;
+  const boxes = children.map(c => variants(c)[0]).map(getXfrm).filter(Boolean).map(box);
+  const minX = Math.min(...boxes.map(b => b.x)), minY = Math.min(...boxes.map(b => b.y));
+  const w = Math.max(...boxes.map(b => b.x + b.w)) - minX;
+  const h = Math.max(...boxes.map(b => b.y + b.h)) - minY;
+  setPoint(chOff, minX, minY);
+  chExt.setAttribute("cx", Math.round(w));
+  chExt.setAttribute("cy", Math.round(h));
+  ext.setAttribute("cx", Math.round(w * sx));
+  ext.setAttribute("cy", Math.round(h * sy));
+}
+
+async function readXml(zip, path) {
+  const f = zip.file(path);
+  return f ? new DOMParser().parseFromString(await f.async("string"), "application/xml") : null;
+}
+
+/* rels をたどって、指定した種類の参照先パスを得る */
+async function related(zip, part, type) {
+  const rels = await readXml(zip, part.replace(/([^/]+)$/, "_rels/$1.rels"));
+  if (!rels) return null;
+  const rel = [...rels.documentElement.children].find(r => r.getAttribute("Type").endsWith("/" + type));
+  return rel ? new URL(rel.getAttribute("Target"), "http://x/" + part).pathname.slice(1) : null;
+}
+
+/* 位置情報を持たないプレースホルダー画像は、レイアウト／マスターから引き継ぐ */
+async function inheritXfrm(zip, slidePath, pic) {
+  const ph = pic.getElementsByTagNameNS(P, "ph")[0];
+  if (!ph) return null;
+  let path = slidePath;
+  for (const level of ["slideLayout", "slideMaster"]) {
+    path = await related(zip, path, level);
+    if (!path) break;
+    const doc = await readXml(zip, path);
+    const found = [...doc.getElementsByTagNameNS(P, "ph")].find(q =>
+      level === "slideLayout"
+        ? (q.getAttribute("idx") || "0") === (ph.getAttribute("idx") || "0")
+        : (q.getAttribute("type") || "body") === (ph.getAttribute("type") === "title" ? "title" : "body"));
+    const xf = found && getXfrm(found.parentNode.parentNode.parentNode);
+    if (xf) {
+      const copy = pic.ownerDocument.importNode(xf, true);
+      const spPr = kid(pic, P, "spPr");
+      spPr.insertBefore(copy, spPr.firstChild);
+      return copy;
+    }
+  }
+  return null;
+}
+
+/* 切り抜きサイズを保ったまま、左上を元画像の0,0へ移す */
+function resetCrop(pic) {
+  const rect = kid(kid(pic, P, "blipFill"), A, "srcRect");
+  if (!rect || !["l", "t", "r", "b"].some(k => num(rect, k))) return;
+  rect.setAttribute("r", num(rect, "l") + num(rect, "r"));
+  rect.setAttribute("b", num(rect, "t") + num(rect, "b"));
+  rect.setAttribute("l", 0);
+  rect.setAttribute("t", 0);
+}
+
+/* 0〜n-1 の偏りのない乱数 */
+function randInt(n) {
+  const limit = Math.floor(4294967296 / n) * n, a = new Uint32Array(1);
+  do crypto.getRandomValues(a); while (a[0] >= limit);
+  return a[0] % n;
+}
+
+async function processSlide(zip, path, W, H, opt) {
+  const doc = await readXml(zip, path);
+  const tree = doc.getElementsByTagNameNS(P, "spTree")[0];
+  const targets = [...tree.children].filter(isTarget);
+  let skipped = 0;
+
+  const frames = new Map();
+  for (const t of targets) {
+    const list = [];
+    for (const v of variants(t)) {
+      if (opt.crop) {
+        const pics = v.localName === "pic" ? [v] : [...v.getElementsByTagNameNS(P, "pic")];
+        pics.filter(isTarget).forEach(resetCrop);
+      }
+      if (v.localName === "grpSp") alignGroup(v);
+      const xf = getXfrm(v) || (v.localName === "pic" ? await inheritXfrm(zip, path, v) : null);
+      if (xf) list.push(xf); else skipped++;
+    }
+    frames.set(t, list);
+  }
+
+  /* 対象が占めていた位置はそのままに、中身だけをシャッフル */
+  const slots = targets.map(t => {
+    const mark = doc.createComment("slot");
+    tree.replaceChild(mark, t);
+    return mark;
+  });
+  const deck = [...targets];
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = randInt(i + 1);
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  slots.forEach((mark, i) => tree.replaceChild(deck[i], mark));
+
+  /* 奥（i=0）から順にずらし、束全体の中心をスライド中央にする */
+  deck.forEach((t, i) => {
+    const k = i - (deck.length - 1) / 2;
+    for (const xf of frames.get(t)) {
+      const off = kid(xf, A, "off"), ext = kid(xf, A, "ext");
+      setPoint(off,
+        (W - num(ext, "cx")) / 2 + k * opt.dx * 12700,
+        (H - num(ext, "cy")) / 2 + k * opt.dy * 12700);
+    }
+  });
+
+  let xml = new XMLSerializer().serializeToString(doc);
+  if (!xml.startsWith("<?xml"))
+    xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + xml;
+  zip.file(path, xml);
+  return { count: targets.length, skipped };
+}
+
+const input = document.getElementById("file");
+const statusEl = document.getElementById("status");
+const dl = document.getElementById("dl");
+
+const runBtn = document.getElementById("run");
+const opts = document.getElementById("opts");
+const dxEl = document.getElementById("dx");
+const dyEl = document.getElementById("dy");
+const cropEl = document.getElementById("crop");
+
+function clearResult() {
+  if (dl.href) URL.revokeObjectURL(dl.href);
+  dl.removeAttribute("href");
+  dl.hidden = true;
+  statusEl.textContent = "";
+}
+
+input.addEventListener("change", () => {
+  clearResult();
+  runBtn.disabled = !input.files[0];
+});
+opts.addEventListener("input", clearResult);
+
+runBtn.addEventListener("click", async () => {
+  const file = input.files[0];
+  if (!file) return;
+  clearResult();
+  if (dxEl.validity.badInput || dyEl.validity.badInput) {
+    statusEl.textContent = "XとYには数値を入力してください。";
+    return;
+  }
+  const opt = { dx: Number(dxEl.value), dy: Number(dyEl.value), crop: cropEl.checked };
+  input.disabled = opts.disabled = runBtn.disabled = true;
+  statusEl.textContent = "処理中です…";
+  try {
+    const zip = await JSZip.loadAsync(file);
+    const pres = await readXml(zip, "ppt/presentation.xml");
+    if (!pres) throw new Error("PowerPoint（.pptx）の形式ではありません。");
+    const size = pres.getElementsByTagNameNS(P, "sldSz")[0];
+    const W = num(size, "cx"), H = num(size, "cy");
+
+    /* 画面に表示される順にスライドを処理する */
+    const rels = await readXml(zip, "ppt/_rels/presentation.xml.rels");
+    const targetOf = Object.fromEntries([...rels.documentElement.children]
+      .map(r => [r.getAttribute("Id"), r.getAttribute("Target")]));
+    const paths = [...pres.getElementsByTagNameNS(P, "sldId")].map(s =>
+      new URL(targetOf[s.getAttributeNS(R, "id")], "http://x/ppt/presentation.xml").pathname.slice(1));
+
+    const lines = [];
+    let total = 0, skipped = 0;
+    for (const [i, path] of paths.entries()) {
+      const r = await processSlide(zip, path, W, H, opt);
+      lines.push(`スライド${i + 1}：${r.count}個`);
+      total += r.count;
+      skipped += r.skipped;
+    }
+    if (!total) throw new Error("画像が見つかりませんでした。別のファイルを選んでください。");
+
+    const blob = await zip.generateAsync({
+      type: "blob",
+      compression: "DEFLATE",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    });
+    dl.href = URL.createObjectURL(blob);
+    dl.download = file.name.replace(/\.pptx$/i, "") + "_shuffled.pptx";
+    dl.textContent = dl.download + " をダウンロード";
+    dl.hidden = false;
+    if (skipped) lines.push(`位置情報がなく中央に揃えられなかった画像：${skipped}個`);
+    statusEl.textContent = `合計${total}個をシャッフルしました。\n` + lines.join("\n");
+  } catch (e) {
+    statusEl.textContent = "処理できませんでした。" + e.message;
+  } finally {
+    input.disabled = opts.disabled = runBtn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
