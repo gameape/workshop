@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画像結合</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:#eef0ea;--panel:#fff;--ink:#202821;--sub:#5c665d;--line:#c5cbbf;--accent:#4d6b2f;--on:#fff;--err:#a32d1f}
+@media (prefers-color-scheme:dark){:root{--bg:#181c18;--panel:#222822;--ink:#e6eae2;--sub:#a5afa3;--line:#3d463c;--accent:#a9c77d;--on:#182010;--err:#ff9c8c}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:24px 16px}
+h1{font-size:1.5rem;margin:0 0 4px}
+p{margin:0 0 16px;color:var(--sub)}
+ol{list-style:none;margin:0;padding:0;background:var(--panel);border:1px solid var(--line)}
+ol li{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:1px solid var(--line)}
+ol li:first-child{border-top:0}
+ol span{width:1.6em;text-align:right;color:var(--sub)}
+li input{flex:1;min-width:0}
+fieldset{border:0;padding:0;margin:16px 0;display:flex;gap:16px;flex-wrap:wrap}
+legend{font-weight:600}
+button,select,.dl{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink)}
+#run,.dl{background:var(--accent);color:var(--on);border:0;font-weight:600;padding:10px 28px;cursor:pointer}
+#run:disabled{opacity:.5}
+.dl{display:inline-block;text-decoration:none}
+#out{margin-top:16px;overflow-wrap:anywhere}
+.err{color:var(--err)}
+</style>
+</head>
+<body>
+<main>
+<h1>画像結合</h1>
+<p>番号の順につなぎます。画像は繰り返し使い、ZIPは中の画像を1個ずつ使います。</p>
+<ol id="slots"></ol>
+<fieldset>
+<legend>つなぐ向き</legend>
+<label><input type="radio" name="dir" value="h" checked> 横（左から右）</label>
+<label><input type="radio" name="dir" value="v"> 縦（上から下）</label>
+</fieldset>
+<fieldset>
+<legend>出力形式</legend>
+<select id="fmt" aria-label="出力形式">
+<option value="png">PNG</option>
+<option value="jpg">JPG（透明部分は白）</option>
+<option value="webp">WebP</option>
+<option value="orig">元の形式のまま</option>
+</select>
+</fieldset>
+<button id="run">結合</button>
+<div id="out" role="status"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const MIME = {png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', webp:'image/webp'};
+const IMG = /\.(png|jpe?g|webp)$/i;
+const extOf = n => n.slice(n.lastIndexOf('.') + 1);
+const inputs = [];
+let url = null;
+
+for (let i = 1; i <= 10; i++) {
+  const li = document.createElement('li');
+  li.innerHTML = `<span>${i}</span><input type="file" accept=".png,.jpg,.jpeg,.webp,.zip" aria-label="フォーム${i}"><button type="button">解除</button>`;
+  const input = li.querySelector('input');
+  li.querySelector('button').onclick = () => { input.value = ''; reset(); };
+  inputs.push(input);
+  $('#slots').append(li);
+}
+function reset() {
+  $('#out').textContent = '';
+  if (url) URL.revokeObjectURL(url);
+  url = null;
+}
+document.querySelector('main').addEventListener('change', reset);
+
+function add(tag, text, parent = $('#out')) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+function fail(message, groups = []) {
+  const e = new Error(message);
+  e.groups = groups;
+  return e;
+}
+
+async function readSlot(file, no) {
+  const label = `フォーム${no}: ${file.name}`;
+  if (!/\.zip$/i.test(file.name)) {
+    if (!IMG.test(file.name)) throw fail(`${label} はPNG・JPG・WebP・ZIPのどれでもありません。`);
+    return {label, zip: false, items: [{name: file.name, blob: file}]};
+  }
+  let zip;
+  try { zip = await JSZip.loadAsync(file); }
+  catch { throw fail(`${label} を読み込めません。ZIPが壊れているか、対応していない形式です。`); }
+  const entries = Object.values(zip.files)
+    .filter(f => !f.dir && IMG.test(f.name) && !f.name.startsWith('__MACOSX/') && !f.name.split('/').pop().startsWith('.'))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ja', {numeric: true}));
+  if (!entries.length) throw fail(`${label} に画像がありません。`);
+  const items = [];
+  for (const f of entries) {
+    const bytes = await f.async('uint8array');
+    items.push({
+      name: f.name.split('/').pop(),
+      path: f.name,
+      blob: new Blob([bytes], {type: MIME[extOf(f.name).toLowerCase()]})
+    });
+  }
+  return {label, zip: true, items};
+}
+
+async function decode(item, label) {
+  try { return await createImageBitmap(item.blob); }
+  catch { throw fail(`${label} の ${item.path || item.name} を画像として読み込めません。`); }
+}
+
+async function join() {
+  const slots = [];
+  for (let i = 0; i < inputs.length; i++) {
+    const file = inputs[i].files[0];
+    if (file) slots.push(await readSlot(file, i + 1));
+  }
+  if (!slots.length) throw fail('画像かZIPを1つ以上選んでください。');
+
+  const zips = slots.filter(s => s.zip);
+  if (new Set(zips.map(s => s.items.length)).size > 1) {
+    throw fail('ZIPの画像数が一致しません。', zips.map(s =>
+      [`${s.label}（${s.items.length}個）`, s.items.map(x => x.path)]));
+  }
+
+  let w, h, mismatch = false;
+  const sizes = [];
+  for (const s of slots) {
+    const lines = [];
+    for (const item of s.items) {
+      const bmp = await decode(item, s.label);
+      w ??= bmp.width;
+      h ??= bmp.height;
+      if (bmp.width !== w || bmp.height !== h) mismatch = true;
+      lines.push(`${item.path || item.name}: ${bmp.width}×${bmp.height}`);
+      bmp.close();
+    }
+    sizes.push([s.label, lines]);
+  }
+  if (mismatch) throw fail('画像サイズが一致しません。', sizes);
+
+  const horizontal = $('input[name=dir]:checked').value === 'h';
+  const canvas = document.createElement('canvas');
+  canvas.width = horizontal ? w * slots.length : w;
+  canvas.height = horizontal ? h : h * slots.length;
+  const ctx = canvas.getContext('2d');
+  const fmt = $('#fmt').value;
+  const source = zips[0] || slots[0];
+  const used = new Set();
+  const out = new JSZip();
+
+  for (let n = 0; n < source.items.length; n++) {
+    const name = source.items[n].name;
+    const stem = name.slice(0, name.lastIndexOf('.'));
+    const ext = fmt === 'orig' ? extOf(name) : fmt;
+    const type = MIME[ext.toLowerCase()];
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (type === 'image/jpeg') {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      const bmp = await decode(s.items[s.zip ? n : 0], s.label);
+      ctx.drawImage(bmp, horizontal ? i * w : 0, horizontal ? 0 : i * h);
+      bmp.close();
+    }
+    const blob = await new Promise(r => canvas.toBlob(r, type, 0.92));
+    if (!blob) throw fail(`画像を作れません。結合後のサイズ（${canvas.width}×${canvas.height}）が大きすぎる可能性があります。`);
+    if (blob.type !== type) throw fail('このブラウザはWebPの書き出しに対応していません。別の形式を選ぶか、別のブラウザを使ってください。');
+
+    let outName = `${stem}.${ext}`;
+    for (let k = 2; used.has(outName.toLowerCase()); k++) outName = `${stem}_${k}.${ext}`;
+    used.add(outName.toLowerCase());
+    out.file(outName, blob);
+    $('#out').textContent = `結合中… ${n + 1} / ${source.items.length}`;
+  }
+  return {blob: await out.generateAsync({type: 'blob'}), count: source.items.length, size: `${canvas.width}×${canvas.height}`};
+}
+
+$('#run').onclick = async () => {
+  reset();
+  const controls = document.querySelectorAll('input, select, button');
+  controls.forEach(c => c.disabled = true);
+  $('#out').textContent = '読み込み中…';
+  try {
+    const r = await join();
+    const d = new Date(), p = v => String(v).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    url = URL.createObjectURL(r.blob);
+    $('#out').textContent = '';
+    add('p', `${r.count}個の画像（各${r.size}）を作りました。`);
+    const a = add('a', 'ZIPをダウンロード');
+    a.className = 'dl';
+    a.href = url;
+    a.download = `joined_${stamp}.zip`;
+  } catch (e) {
+    $('#out').textContent = '';
+    add('p', e.message).className = 'err';
+    for (const [title, lines] of e.groups || []) {
+      add('strong', title);
+      const ul = add('ul', '');
+      lines.forEach(t => add('li', t, ul));
+    }
+  } finally {
+    controls.forEach(c => c.disabled = false);
+  }
+};
+</script>
+</body>
+</html>
