@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>盤面プレイページ</title>
+<style>
+:root{--table:#3f5148;--paper:#fbfcfa;--ink:#1c2621;--accent:#1f6f54;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--table:#222d28;--paper:#27322d;--ink:#e8eee9;--accent:#4aa885}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--table);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+#stage{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+.p{position:absolute;left:0;top:0;pointer-events:none}
+.p img{pointer-events:auto;position:absolute;display:block;max-width:none;-webkit-user-drag:none}
+#start{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92vw,28rem);max-height:94%;overflow:auto;background:var(--paper);padding:1.5rem;border-radius:6px}
+h1{font-size:1.3rem;margin:0 0 1rem}
+label{display:block;margin:0 0 1rem}
+input{display:block;width:100%;margin-top:.3rem}
+button{font:inherit;padding:.5rem 1.1rem;border:0;border-radius:4px;background:var(--accent);color:#fff;cursor:pointer}
+#bar button{padding:.35rem .7rem;font-size:.9rem}
+#bar div{display:flex;flex-wrap:wrap;gap:.3rem;justify-content:flex-end}
+.sel img{outline:calc(3px/var(--s)) solid #ffd23f}
+#rect{position:fixed;border:1px dashed #ffd23f;background:#ffd23f33;pointer-events:none}
+#knob{position:fixed;width:34px;height:34px;margin:-17px;border-radius:50%;background:#ffd23f;color:#000;text-align:center;line-height:34px;touch-action:none;cursor:grab}
+dialog{background:var(--paper);color:var(--ink);border:0;border-radius:6px;width:min(92vw,24rem);max-height:85vh}
+dialog select{display:block;width:100%}
+#bar{position:fixed;left:.6rem;flex-direction:column;right:.6rem;bottom:calc(.6rem + env(safe-area-inset-bottom,0px));display:flex;gap:.5rem}
+#msg{position:fixed;left:.6rem;right:.6rem;top:calc(.6rem + env(safe-area-inset-top,0px));background:var(--paper);padding:.5rem .8rem;border-radius:4px;white-space:pre-wrap;max-height:40%;overflow:auto}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="stage"><div id="world"></div></div>
+<div id="start">
+  <h1>盤面プレイページ</h1>
+  <label>画像のZIPファイル<input type="file" id="zip" accept=".zip"></label>
+  <label>ログファイル（初回は不要）<input type="file" id="log"></label>
+  <button id="play">プレイ</button>
+</div>
+<div id="rect" hidden></div><div id="knob" hidden>⟳</div>
+<div id="bar" hidden>
+<div id="selbar" hidden></div>
+<div><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="multi" aria-pressed="false">複数選択</button><button id="fit">全体を表示</button><button id="save">ログ保存</button></div>
+</div>
+<dialog id="dlg"><form method="dialog"><div id="fields"></div><button value="ok">適用</button> <button value="no">やめる</button></form></dialog>
+<div id="msg" hidden></div>
+<script>
+const $=id=>document.getElementById(id);
+const COLS='ファイル名,ID,種類,X,Y,表示順,向き,回転角,影,位置変更不可,表示順変更不可,向き変更不可,複製可,一緒に運ぶ,グループ,所属,追加の面,現在の面,発言者,本文'.split(',');
+let items=[],others=[],extra=[],images=new Map(),view={x:0,y:0,s:1},dirty=false;
+
+function say(t){const m=$('msg');m.textContent=t;m.hidden=!t;clearTimeout(say.t);if(t)say.t=setTimeout(()=>m.hidden=true,8000)}
+function decode(buf){
+  const b=new Uint8Array(buf);
+  if(b[0]==255&&b[1]==254)return new TextDecoder('utf-16le').decode(b);
+  if(b[0]==254&&b[1]==255)return new TextDecoder('utf-16be').decode(b);
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(b)}catch{return new TextDecoder('shift_jis').decode(b)}
+}
+async function readZip(file){
+  const buf=await file.arrayBuffer(),v=new DataView(buf);
+  let e=buf.byteLength-22;
+  while(e>=0&&v.getUint32(e,true)!=0x06054b50)e--;
+  if(e<0)throw Error('ZIPファイルとして読めません。');
+  let p=v.getUint32(e+16,true);const list=[];
+  for(let i=0;i<v.getUint16(e+10,true);i++){
+    const u=o=>v.getUint16(p+o,true),L=o=>v.getUint32(p+o,true);
+    const name=decode(buf.slice(p+46,p+46+u(28))).normalize('NFC');
+    const ext=(name.match(/\.(png|jpe?g|gif|webp|svg|bmp)$/i)||[])[1];
+    if(ext&&!/(^|\/)(\.|__MACOSX|_avatars)/.test(name))list.push({name,ext:ext.toLowerCase(),method:u(10),size:L(20),off:L(42)});
+    p+=46+u(28)+u(30)+u(32);
+  }
+  if(!list.length)throw Error('ZIPの中に画像がありません。');
+  const top=list[0].name.split('/')[0]+'/';
+  if(list.every(f=>f.name.startsWith(top)))list.forEach(f=>f.name=f.name.slice(top.length));
+  list.sort((a,b)=>a.name.localeCompare(b.name,'ja',{numeric:true}));
+  const out=new Map(),bad=[];
+  for(const f of list){
+    try{
+      const start=f.off+30+v.getUint16(f.off+26,true)+v.getUint16(f.off+28,true);
+      let blob=new Blob([buf.slice(start,start+f.size)]);
+      if(f.method==8)blob=await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+      const type='image/'+({jpg:'jpeg',svg:'svg+xml'}[f.ext]||f.ext);
+      const img=new Image();img.src=URL.createObjectURL(new Blob([blob],{type}));
+      await img.decode();
+      out.set(f.name,{url:img.src,w:img.naturalWidth||200,h:img.naturalHeight||200});
+    }catch{bad.push(f.name)}
+  }
+  if(bad.length)say('読めなかった画像：'+bad.join('、'));
+  return out;
+}
+function parseTSV(t){
+  const rows=[];let row=[],c='',q=false;
+  t=t.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
+  for(let i=0;i<t.length;i++){
+    const ch=t[i];
+    if(q){if(ch=='"'){if(t[i+1]=='"'){c+='"';i++}else q=false}else c+=ch}
+    else if(ch=='"'&&!c)q=true;
+    else if(ch=='\t'){row.push(c);c=''}
+    else if(ch=='\n'){row.push(c);rows.push(row);row=[];c=''}
+    else c+=ch;
+  }
+  row.push(c);rows.push(row);
+  return rows.filter(r=>r.some(x=>x));
+}
+function defaults(){
+  const all=[...images].map(([name,i])=>({name,...i,big:Math.max(i.w,i.h)>=1200}));
+  const out=[];const put=(a,x,y)=>out.push({row:{'ファイル名':a.name,'種類':'画像','向き':'0','回転角':'60','影':a.big?'N':'Y','位置変更不可':'N','表示順変更不可':'N','向き変更不可':'N','複製可':a.big?'N':'Y','一緒に運ぶ':'N','現在の面':'1'},x:x+a.w/2,y:y+a.h/2});
+  let right=0;
+  all.filter(a=>a.big).sort((a,b)=>b.w*b.h-a.w*a.h).forEach((a,i)=>{put(a,i*60,i*60);right=Math.max(right,i*60+a.w+80)});
+  const groups=new Map();
+  all.filter(a=>!a.big).forEach(a=>{const k=a.w+'x'+a.h;groups.set(k,[...groups.get(k)||[],a])});
+  const width=Math.max(1200,Math.sqrt(all.filter(a=>!a.big).reduce((s,a)=>s+a.w*a.h,0))*1.5);
+  let x=0,y=0,line=0;
+  const place=(w,h)=>{if(x&&x+w>width){x=0;y+=line+12;line=0}const p=[right+x,y];x+=w+12;line=Math.max(line,h);return p};
+  for(const g of groups.values()){
+    const a=g[0];
+    if(g.length>=8&&Math.max(a.w,a.h)>=200){
+      const d=(g.length-1)*6,[px,py]=place(a.w+d,a.h+d);
+      g.forEach((b,i)=>put(b,px+i*6,py+i*6));
+    }else g.forEach(b=>put(b,...place(b.w,b.h)));
+  }
+  return out;
+}
+function build(text){
+  const base=defaults();items=[];others=[];extra=[];
+  if(text==null)items=base;
+  else{
+    const [head,...rows]=parseTSV(text);
+    if(!head||!head.includes('ファイル名'))throw Error('ログの1行目に「ファイル名」の列がありません。');
+    extra=head.filter(h=>h&&!COLS.includes(h));
+    const used=new Set(),missing=[];
+    for(const r of rows){
+      const row=Object.fromEntries(head.map((h,i)=>[h,r[i]??'']));
+      row['ファイル名']=row['ファイル名'].normalize('NFC');
+      if((row['種類']||'画像')!='画像'){others.push(row);continue}
+      const faces=[row['ファイル名'],...(row['追加の面']||'').split('|').filter(Boolean)];
+      faces.forEach(f=>used.add(f.normalize('NFC')));
+      if(!images.has(row['ファイル名'])){others.push(row);missing.push(row['ファイル名']);continue}
+      const d=base.find(b=>b.row['ファイル名']==row['ファイル名']);
+      for(const k in d.row)if(!row[k])row[k]=d.row[k];
+      const num=(v,f)=>v!==''&&v!=null&&isFinite(v)?Number(v):f;
+      items.push({row,x:num(row.X,d.x),y:num(row.Y,d.y),order:num(row['表示順'],1e9)});
+    }
+    items.sort((a,b)=>a.order-b.order);
+    items.push(...base.filter(b=>!used.has(b.row['ファイル名'])));
+    if(missing.length)say('ZIPにない画像（ログには残します）：'+missing.join('、'));
+  }
+  let id=Math.max(0,...[...items.map(i=>i.row),...others].map(r=>Number(r.ID)||0));
+  items.forEach(i=>i.row.ID||(i.row.ID=String(++id)));
+}
+function render(){
+  $('world').textContent='';
+  for(const it of items){
+    const r=it.row,faces=[r['ファイル名'],...(r['追加の面']||'').split('|').filter(Boolean)];
+    const im=images.get((faces[(Number(r['現在の面'])||1)-1]||faces[0]).normalize('NFC'))||images.get(faces[0]);
+    const el=document.createElement('div'),img=new Image();
+    el.className='p';
+    const box=Math.ceil(Math.hypot(im.w,im.h)+Math.min(im.w,im.h)*.4);
+    el.style.cssText=`width:${box}px;height:${box}px;margin:${-box/2}px 0 0 ${-box/2}px`;img.src=im.url;img.draggable=false;img.alt=r['ファイル名'];
+    img.style.cssText=`width:${im.w}px;height:${im.h}px;left:${(box-im.w)/2}px;top:${(box-im.h)/2}px;transform:rotate(${Number(r['向き'])||0}deg)`;
+    const m=Math.min(im.w,im.h);
+    if(r['影']=='Y')el.style.filter=`drop-shadow(${m*.04}px ${m*.04}px ${m*.06}px rgba(0,0,0,.35))`;
+    el.append(img);el.classList.toggle('sel',sel.has(it));it.el=el;it.w=im.w;it.h=im.h;el.item=it;
+    $('world').append(el);
+  }
+  layout();marks();
+}
+function layout(){items.forEach((it,i)=>{it.el.style.transform=`translate(${it.x}px,${it.y}px)`;it.el.style.zIndex=i+1})}
+function apply(){$('world').style.transform=`translate(${view.x}px,${view.y}px) scale(${view.s})`;$('world').style.setProperty('--s',view.s);knob()}
+function fit(){
+  let l=1e9,t=1e9,r=-1e9,b=-1e9;
+  for(const i of items){l=Math.min(l,i.x-i.w/2);r=Math.max(r,i.x+i.w/2);t=Math.min(t,i.y-i.h/2);b=Math.max(b,i.y+i.h/2)}
+  const s=Math.min(innerWidth/(r-l),(innerHeight-70)/(b-t))*.95;
+  view={s,x:innerWidth/2-s*(l+r)/2,y:(innerHeight-60)/2-s*(t+b)/2};apply();
+}
+function zoom(cx,cy,f){
+  const s=Math.min(8,Math.max(.03,view.s*f));f=s/view.s;
+  view={s,x:cx-(cx-view.x)*f,y:cy-(cy-view.y)*f};apply();
+}
+const stage=$('stage'),pts=new Map();let drag=null,sel=new Set(),past=[],future=[],multi=false;
+const yes=(it,k)=>it.row[k]=='Y';
+const faces=it=>[it.row['ファイル名'],...(it.row['追加の面']||'').split('|').filter(Boolean)];
+const snap=()=>items.map(i=>({row:{...i.row},x:i.x,y:i.y}));
+function push(){past.push(snap());if(past.length>50)past.shift();future=[];dirty=true}
+function change(fn){if(!sel.size)return;push();fn([...sel]);render()}
+function travel(from,to){if(!from.length)return;to.push(snap());items=from.pop();sel.clear();dirty=true;render()}
+function marks(){
+  for(const i of items)i.el?.classList.toggle('sel',sel.has(i));
+  $('selbar').hidden=!sel.size;knob();
+}
+function knob(){
+  const it=[...sel].find(i=>!yes(i,'向き変更不可')),k=$('knob');
+  k.hidden=!it;if(!it)return;
+  const c=(v,max)=>Math.min(max-20,Math.max(20,v));
+  k.style.left=c(view.x+it.x*view.s,innerWidth)+'px';
+  k.style.top=c(view.y+(it.y-it.h/2)*view.s-28,innerHeight)+'px';
+}
+const turn=(it,d)=>it.row['向き']=String(+((((Number(it.row['向き'])||0)+d)%360+360)%360).toFixed(2));
+let spin=null;
+const angle=e=>Math.atan2(e.clientY-(view.y+spin.it.y*view.s),e.clientX-(view.x+spin.it.x*view.s))*180/Math.PI;
+$('knob').onpointerdown=e=>{
+  const list=[...sel].filter(i=>!yes(i,'向き変更不可'));push();
+  $('knob').setPointerCapture(e.pointerId);spin={it:list[0],list};spin.last=angle(e);
+};
+$('knob').onpointermove=e=>{
+  if(!spin)return;const a=angle(e);
+  for(const i of spin.list){turn(i,a-spin.last);i.el.firstChild.style.transform=`rotate(${i.row['向き']}deg)`}
+  spin.last=a;
+};
+$('knob').onpointerup=$('knob').onpointercancel=()=>spin=null;
+
+function reorder(how){
+  change(list=>{
+    const free=list.filter(i=>!yes(i,'表示順変更不可')).sort((a,b)=>items.indexOf(a)-items.indexOf(b));
+    if(how=='front'||how=='back'){
+      items=items.filter(i=>!free.includes(i));
+      how=='front'?items.push(...free):items.unshift(...free);
+    }else{
+      const d=how=='up'?1:-1;
+      for(const i of d>0?free.reverse():free){
+        const n=items.indexOf(i),m=n+d;
+        if(items[m]&&!free.includes(items[m]))[items[n],items[m]]=[items[m],items[n]];
+      }
+    }
+  });
+}
+function roll(){
+  const list=[...sel].filter(i=>faces(i).length>1);
+  if(!list.length)return say('面が2つ以上あるものを選んでください。');
+  const out=[];
+  for(const it of list){
+    const n=faces(it).length,k=String(1+Math.floor(Math.random()*n));
+    it.row['現在の面']=k;
+    for(const s of [...past,...future])for(const o of s)if(o.row.ID==it.row.ID)o.row['現在の面']=k;
+    const id=Math.max(0,...[...items.map(i=>i.row),...others].map(r=>Number(r.ID)||0))+1;
+    const text=`${it.row['ファイル名']} → ${k}面目`;
+    others.push({ID:String(id),'種類':'ダイス結果','本文':text});out.push('🎲 '+text);
+  }
+  dirty=true;render();say(out.join('\n'));
+}
+function merge(){
+  if(sel.size<2)return say('まとめるものを2つ以上選んでください。最初に選んだものが1面目になります。');
+  change(([base,...rest])=>{
+    base.row['追加の面']=[...faces(base).slice(1),...rest.flatMap(faces)].join('|');
+    items=items.filter(i=>!rest.includes(i));sel=new Set([base]);
+  });
+}
+function settings(){
+  const list=[...sel],box=$('fields');box.textContent='';
+  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','複製可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
+    const yn=/不可|影|複製|運ぶ/.test(k)&&!extra.includes(k);
+    const f=document.createElement(yn?'select':'input'),same=list.every(i=>i.row[k]==list[0].row[k]);
+    if(yn)for(const [v,t] of [['','混在'],['Y','Y'],['N','N']])f.add(new Option(t,v));
+    else f.placeholder=same?'':'混在';
+    f.value=same?list[0].row[k]??'':'';f.name=k;f.oninput=f.onchange=()=>f.dataset.set=1;
+    const l=document.createElement('label');l.append(k,f);box.append(l);
+  }
+  $('dlg').returnValue='';$('dlg').showModal();
+}
+$('dlg').onclose=()=>{
+  const set=[...$('fields').querySelectorAll('[data-set]')];
+  if($('dlg').returnValue!='ok'||!set.length)return;
+  change(list=>{for(const i of list)for(const f of set)if(f.name!='向き'||!yes(i,'向き変更不可'))i.row[f.name]=f.value});
+};
+for(const [t,fn] of [
+  ['↺',()=>change(l=>l.forEach(i=>yes(i,'向き変更不可')||turn(i,-(Number(i.row['回転角'])||60))))],
+  ['↻',()=>change(l=>l.forEach(i=>yes(i,'向き変更不可')||turn(i,Number(i.row['回転角'])||60)))],
+  ['次の面',()=>change(l=>l.forEach(i=>i.row['現在の面']=String((Number(i.row['現在の面'])||1)%faces(i).length+1)))],
+  ['無作為の面',roll],['最前面',()=>reorder('front')],['1つ前',()=>reorder('up')],['1つ後ろ',()=>reorder('down')],['最背面',()=>reorder('back')],
+  ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&sel.add(i));marks()}],
+  ['面にまとめる',merge],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
+  const b=document.createElement('button');b.textContent=t;b.onclick=fn;$('selbar').append(b);
+}
+$('undo').onclick=()=>travel(past,future);
+$('redo').onclick=()=>travel(future,past);
+$('multi').onclick=()=>{multi=!multi;$('multi').setAttribute('aria-pressed',multi);$('multi').textContent=multi?'✓ 複数選択':'複数選択'};
+addEventListener('keydown',e=>{
+  if($('dlg').open||!$('start').hidden)return;
+  const k=e.key.toLowerCase(),c=e.ctrlKey||e.metaKey;
+  if(c&&k=='z'){e.preventDefault();e.shiftKey?travel(future,past):travel(past,future)}
+  else if(c&&k=='y'){e.preventDefault();travel(future,past)}
+  else if(k=='escape'){sel.clear();marks()}
+});
+stage.addEventListener('pointerdown',e=>{
+  if(!items.length||!$('start').hidden)return;
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId,[e.clientX,e.clientY]);
+  if(pts.size>1){drag=null;$('rect').hidden=true;return}
+  const it=e.target.closest('.p')?.item,add=multi||e.shiftKey||e.ctrlKey||e.metaKey;
+  drag={sx:e.clientX,sy:e.clientY,add,it,moved:false,type:'pan'};
+  if(e.button!=0){drag.tap=false;return}
+  drag.tap=true;
+  if(it&&!yes(it,'位置変更不可')){
+    drag.type='move';drag.fresh=!sel.has(it);
+    if(drag.fresh){if(!add)sel.clear();sel.add(it);marks()}
+  }else if(multi||e.pointerType=='mouse')drag.type='rect';
+});
+stage.addEventListener('pointermove',e=>{
+  const old=pts.get(e.pointerId);if(!old)return;
+  const now=[e.clientX,e.clientY];
+  if(pts.size==2){
+    const o=[...pts].find(p=>p[0]!=e.pointerId)[1];
+    const d=p=>Math.hypot(p[0]-o[0],p[1]-o[1]),mid=p=>[(p[0]+o[0])/2,(p[1]+o[1])/2];
+    const a=mid(old),b=mid(now);view.x+=b[0]-a[0];view.y+=b[1]-a[1];
+    zoom(b[0],b[1],d(now)/(d(old)||1));
+  }else if(drag){
+    if(!drag.moved&&Math.hypot(now[0]-drag.sx,now[1]-drag.sy)<4)return;
+    const dx=now[0]-(drag.moved?old[0]:drag.sx),dy=now[1]-(drag.moved?old[1]:drag.sy);
+    if(drag.type=='move'){
+      if(!drag.moved){
+        push();drag.list=items.filter(i=>sel.has(i)&&!yes(i,'位置変更不可'));
+        const up=drag.list.filter(i=>!yes(i,'表示順変更不可'));
+        items=[...items.filter(i=>!up.includes(i)),...up];
+      }
+      for(const i of drag.list){i.x+=dx/view.s;i.y+=dy/view.s}
+      layout();knob();
+    }else if(drag.type=='pan'){view.x+=dx;view.y+=dy;apply()}
+    else Object.assign($('rect').style,{left:Math.min(drag.sx,now[0])+'px',top:Math.min(drag.sy,now[1])+'px',width:Math.abs(now[0]-drag.sx)+'px',height:Math.abs(now[1]-drag.sy)+'px'}),$('rect').hidden=false;
+    drag.moved=true;
+  }
+  pts.set(e.pointerId,now);
+});
+const up=e=>{
+  pts.delete(e.pointerId);$('rect').hidden=true;
+  const d=drag;drag=null;if(!d||e.type=='pointercancel')return;
+  if(d.moved){
+    if(d.type!='rect')return;
+    if(!d.add)sel.clear();
+    const r=[Math.min(d.sx,e.clientX),Math.max(d.sx,e.clientX),Math.min(d.sy,e.clientY),Math.max(d.sy,e.clientY)];
+    for(const i of items){
+      const x=view.x+i.x*view.s,y=view.y+i.y*view.s;
+      if(!yes(i,'位置変更不可')&&x>=r[0]&&x<=r[1]&&y>=r[2]&&y<=r[3])sel.add(i);
+    }
+  }else if(d.tap){
+    if(!d.it){if(!d.add)sel.clear()}
+    else if(d.add){if(!d.fresh)sel.has(d.it)?sel.delete(d.it):sel.add(d.it)}
+    else sel=new Set([d.it]);
+  }
+  marks();
+};
+stage.addEventListener('pointerup',up);stage.addEventListener('pointercancel',up);
+stage.addEventListener('wheel',e=>{e.preventDefault();zoom(e.clientX,e.clientY,Math.exp(-e.deltaY*.0015))},{passive:false});
+stage.addEventListener('contextmenu',e=>e.preventDefault());
+
+$('play').onclick=async()=>{
+  const zip=$('zip').files[0],log=$('log').files[0];
+  if(!zip)return say('画像のZIPファイルを選んでください。');
+  if(!window.DecompressionStream)return say('このブラウザは古いため、ZIPを展開できません。更新してから開いてください。');
+  $('play').disabled=true;$('play').textContent='読み込み中…';say('');
+  try{
+    images=await readZip(zip);
+    build(log?decode(await log.arrayBuffer()):null);
+    sel.clear();past=[];future=[];$('start').hidden=true;$('bar').hidden=false;render();fit();
+  }catch(err){say(err.message)}
+  $('play').disabled=false;$('play').textContent='プレイ';
+};
+$('fit').onclick=fit;
+$('save').onclick=()=>{
+  const head=[...COLS,...extra];
+  items.forEach((it,i)=>{it.row.X=+it.x.toFixed(2);it.row.Y=+it.y.toFixed(2);it.row['表示順']=i+1});
+  const cell=v=>{v=String(v??'');return /[\t\n]|^"/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+  const text=[head,...[...items.map(i=>i.row),...others].map(r=>head.map(h=>r[h]))].map(r=>r.map(cell).join('\t')).join('\r\n');
+  const a=document.createElement('a');
+  const d=new Date(),z=n=>String(n).padStart(2,'0');
+  a.href=URL.createObjectURL(new Blob(['\uFEFF'+text],{type:'text/tab-separated-values'}));
+  a.download=`log_${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.tsv`;
+  a.click();dirty=false;
+};
+addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+</script>
+</body>
+</html>
