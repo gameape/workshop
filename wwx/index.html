@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>盤面プレイページ</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#3f5148">
 <style>
 :root{--table:#3f5148;--paper:#fbfcfa;--ink:#1c2621;--accent:#1f6f54;color-scheme:light dark}
 @media(prefers-color-scheme:dark){:root{--table:#222d28;--paper:#27322d;--ink:#e8eee9;--accent:#4aa885}}
@@ -361,12 +364,15 @@ $('save').onclick=()=>{
   items.forEach((it,i)=>{it.row.X=+it.x.toFixed(2);it.row.Y=+it.y.toFixed(2);it.row['表示順']=i+1});
   const cell=v=>{v=String(v??'');return /[\t\n]|^"/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
   const text=[head,...[...items.map(i=>i.row),...others].map(r=>head.map(h=>r[h]))].map(r=>r.map(cell).join('\t')).join('\r\n');
-  const a=document.createElement('a');
   const d=new Date(),z=n=>String(n).padStart(2,'0');
-  a.href=URL.createObjectURL(new Blob(['\uFEFF'+text],{type:'text/tab-separated-values'}));
-  a.download=`log_${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.tsv`;
-  a.click();dirty=false;
+  const name=`log_${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.tsv`;
+  const file=new File(['\uFEFF'+text],name,{type:'text/tab-separated-values'});
+  const download=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;a.click();dirty=false};
+  if(matchMedia('(pointer:coarse)').matches&&navigator.canShare?.({files:[file]}))
+    navigator.share({files:[file]}).then(()=>dirty=false,e=>{if(e.name!='AbortError')download()});
+  else download();
 };
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
 addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
 </script>
 </body>
