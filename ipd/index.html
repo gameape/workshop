@@ -50,7 +50,7 @@ dialog select{display:block;width:100%}
 <div id="msg" hidden></div>
 <script>
 const $=id=>document.getElementById(id);
-const COLS='ファイル名,ID,種類,X,Y,表示順,向き,回転角,影,位置変更不可,表示順変更不可,向き変更不可,複製可,一緒に運ぶ,グループ,所属,追加の面,現在の面,発言者,本文'.split(',');
+const COLS='ファイル名,ID,種類,X,Y,表示順,向き,回転角,影,位置変更不可,表示順変更不可,向き変更不可,複製可,削除可,一緒に運ぶ,グループ,所属,追加の面,現在の面,発言者,本文'.split(',');
 let items=[],others=[],extra=[],images=new Map(),view={x:0,y:0,s:1},dirty=false;
 
 function say(t){const m=$('msg');m.textContent=t;m.hidden=!t;clearTimeout(say.t);if(t)say.t=setTimeout(()=>m.hidden=true,8000)}
@@ -108,7 +108,7 @@ function parseTSV(t){
 }
 function defaults(){
   const all=[...images].map(([name,i])=>({name,...i,big:Math.max(i.w,i.h)>=1200}));
-  const out=[];const put=(a,x,y)=>out.push({row:{'ファイル名':a.name,'種類':'画像','向き':'0','回転角':'60','影':a.big?'N':'Y','位置変更不可':'N','表示順変更不可':'N','向き変更不可':'N','複製可':a.big?'N':'Y','一緒に運ぶ':'N','現在の面':'1'},x:x+a.w/2,y:y+a.h/2});
+  const out=[];const put=(a,x,y)=>out.push({row:{'ファイル名':a.name,'種類':'画像','向き':'0','回転角':'60','影':a.big?'N':'Y','位置変更不可':'N','表示順変更不可':'N','向き変更不可':'N','複製可':a.big?'N':'Y','削除可':a.big?'N':'Y','一緒に運ぶ':'N','現在の面':'1'},x:x+a.w/2,y:y+a.h/2});
   let right=0;
   all.filter(a=>a.big).sort((a,b)=>b.w*b.h-a.w*a.h).forEach((a,i)=>{put(a,i*60,i*60);right=Math.max(right,i*60+a.w+80)});
   const groups=new Map();
@@ -136,6 +136,7 @@ function build(text){
     for(const r of rows){
       const row=Object.fromEntries(head.map((h,i)=>[h,r[i]??'']));
       row['ファイル名']=row['ファイル名'].normalize('NFC');
+      if(row['種類']=='削除'){used.add(row['ファイル名']);continue}
       if((row['種類']||'画像')!='画像'){others.push(row);continue}
       const faces=[row['ファイル名'],...(row['追加の面']||'').split('|').filter(Boolean)];
       faces.forEach(f=>used.add(f.normalize('NFC')));
@@ -265,6 +266,12 @@ function duplicate(){
   const copies=list.map((i,n)=>({row:{...i.row,ID:String(nextId()+n),'グループ':groups(i).map(v=>names.get(v)).filter(Boolean).join('|')},x:i.x+20,y:i.y+20}));
   items.push(...copies);sel=new Set(copies);render();
 }
+function remove(){
+  const list=[...sel].filter(i=>yes(i,'削除可'));
+  if(list.length<sel.size)say('「削除可」がNのものは残しました。');
+  if(!list.length)return;
+  push();items=items.filter(i=>!list.includes(i));sel.clear();render();
+}
 function group(on){
   if(on&&sel.size<2)return say('グループにするものを2つ以上選んでください。');
   const n=1+Math.max(0,...items.flatMap(groups).map(g=>Number((g.match(/^G(\d+)$/)||[])[1])||0));
@@ -323,8 +330,8 @@ function merge(){
 }
 function settings(){
   const list=[...sel],box=$('fields');box.textContent='';
-  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','複製可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
-    const yn=/不可|影|複製|運ぶ/.test(k)&&!extra.includes(k);
+  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','複製可','削除可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
+    const yn=/不可|影|複製|削除|運ぶ/.test(k)&&!extra.includes(k);
     const f=document.createElement(yn?'select':'input'),same=list.every(i=>i.row[k]==list[0].row[k]);
     if(yn)for(const [v,t] of [['','混在'],['Y','Y'],['N','N']])f.add(new Option(t,v));
     else f.placeholder=same?'':'混在';
@@ -345,7 +352,7 @@ $('dlg').onclose=()=>{
 for(const [t,fn] of [
   ['↺',()=>step(-1)],
   ['↻',()=>step(1)],
-  ['複製',duplicate],['グループ化',()=>group(true)],['グループ解除',()=>group(false)],
+  ['複製',duplicate],['削除',remove],['グループ化',()=>group(true)],['グループ解除',()=>group(false)],
   ['次の面',()=>change(l=>l.forEach(i=>i.row['現在の面']=String((Number(i.row['現在の面'])||1)%faces(i).length+1)))],
   ['無作為の面',roll],['最前面',()=>reorder('front')],['1つ前',()=>reorder('up')],['1つ後ろ',()=>reorder('down')],['最背面',()=>reorder('back')],
   ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&sel.add(i));marks()}],
@@ -369,6 +376,7 @@ addEventListener('keydown',e=>{
   const k=e.key.toLowerCase(),c=e.ctrlKey||e.metaKey;
   if(c&&k=='z'){e.preventDefault();e.shiftKey?travel(future,past):travel(past,future)}
   else if(c&&k=='y'){e.preventDefault();travel(future,past)}
+  else if(k=='delete'||k=='backspace'){e.preventDefault();remove()}
   else if(k=='escape'){sel.clear();marks()}
 });
 stage.addEventListener('pointerdown',e=>{
@@ -464,7 +472,9 @@ $('save').onclick=()=>{
   const head=[...COLS,...extra];
   items.forEach((it,i)=>{it.row.X=+it.x.toFixed(2);it.row.Y=+it.y.toFixed(2);it.row['表示順']=i+1});
   const cell=v=>{v=String(v??'');return /[\t\n]|^"/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
-  const text=[head,...[...items.map(i=>i.row),...others].map(r=>head.map(h=>r[h]))].map(r=>r.map(cell).join('\t')).join('\r\n');
+  const shown=new Set(items.flatMap(i=>faces(i).map(f=>f.normalize('NFC'))));
+  const gone=[...images.keys()].filter(n=>!shown.has(n)&&!others.some(r=>r['ファイル名']==n&&(r['種類']||'画像')=='画像')).map(n=>({'ファイル名':n,'種類':'削除'}));
+  const text=[head,...[...items.map(i=>i.row),...others,...gone].map(r=>head.map(h=>r[h]))].map(r=>r.map(cell).join('\t')).join('\r\n');
   const d=new Date(),z=n=>String(n).padStart(2,'0');
   const name=`log_${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.tsv`;
   const file=new File(['\uFEFF'+text],name,{type:'text/tab-separated-values'});
