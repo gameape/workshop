@@ -44,7 +44,7 @@ dialog select{display:block;width:100%}
 <div id="rect" hidden></div><div id="knob" hidden>⟳</div>
 <div id="bar" hidden>
 <div id="selbar" hidden></div>
-<div><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="multi" aria-pressed="false">複数選択</button><button id="fit">全体を表示</button><button id="save">ログ保存</button></div>
+<div><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="multi" aria-pressed="false">複数選択</button><button id="solo" aria-pressed="false">個別に動かす</button><button id="keep" aria-pressed="false">重ね順を保つ</button><button id="fit">全体を表示</button><button id="save">ログ保存</button></div>
 </div>
 <dialog id="dlg"><form method="dialog"><div id="fields"></div><button value="ok">適用</button> <button value="no">やめる</button></form></dialog>
 <div id="msg" hidden></div>
@@ -200,15 +200,73 @@ function knob(){
   k.style.top=c(view.y+(it.y-it.h/2)*view.s-28,innerHeight)+'px';
 }
 const turn=(it,d)=>it.row['向き']=String(+((((Number(it.row['向き'])||0)+d)%360+360)%360).toFixed(2));
+const groups=it=>(it.row['グループ']||'').split('|').filter(Boolean);
+function inside(c,b){
+  const a=-(Number(b.row['向き'])||0)*Math.PI/180,x=c.x-b.x,y=c.y-b.y;
+  return Math.abs(x*Math.cos(a)-y*Math.sin(a))<=b.w/2&&Math.abs(x*Math.sin(a)+y*Math.cos(a))<=b.h/2;
+}
+function carried(base){
+  const set=[base];
+  for(const c of items.slice(items.indexOf(base)+1))if(set.some(b=>yes(b,'一緒に運ぶ')&&inside(c,b)))set.push(c);
+  return set.slice(1);
+}
+function moveSet(seed,alone){
+  const set=new Set(seed);let n;
+  do{
+    n=set.size;
+    for(const i of [...set]){
+      if(!alone)for(const j of items)if(groups(j).some(g=>groups(i).includes(g)))set.add(j);
+      carried(i).forEach(j=>set.add(j));
+    }
+  }while(set.size>n);
+  return items.filter(i=>set.has(i)&&!yes(i,'位置変更不可'));
+}
+function plan(list){
+  const done=new Set(),out=[];
+  for(const it of items){
+    if(!list.includes(it)||done.has(it)||yes(it,'向き変更不可'))continue;
+    const kids=carried(it).filter(k=>!done.has(k));
+    done.add(it);kids.forEach(k=>done.add(k));out.push({it,kids});
+  }
+  return out;
+}
+function rotate(p,deg){
+  for(const {it,kids} of p){
+    const d=deg(it),a=d*Math.PI/180;turn(it,d);
+    for(const k of kids){
+      if(!yes(k,'位置変更不可')){
+        const x=k.x-it.x,y=k.y-it.y;
+        k.x=it.x+x*Math.cos(a)-y*Math.sin(a);k.y=it.y+x*Math.sin(a)+y*Math.cos(a);
+      }
+      if(!yes(k,'向き変更不可'))turn(k,d);
+    }
+  }
+}
+const step=dir=>change(l=>rotate(plan(l),i=>dir*(Number(i.row['回転角'])||60)));
+const nextId=()=>Math.max(0,...[...items.map(i=>i.row),...others].map(r=>Number(r.ID)||0))+1;
+function duplicate(){
+  const list=items.filter(i=>sel.has(i)&&yes(i,'複製可'));
+  if(!list.length)return say('「複製可」がYのものを選んでください。');
+  push();
+  const copies=list.map((i,n)=>({row:{...i.row,ID:String(nextId()+n),'グループ':''},x:i.x+20,y:i.y+20}));
+  items.push(...copies);sel=new Set(copies);render();
+}
+function group(on){
+  if(on&&sel.size<2)return say('グループにするものを2つ以上選んでください。');
+  const n=1+Math.max(0,...items.flatMap(groups).map(g=>Number((g.match(/^G(\d+)$/)||[])[1])||0));
+  change(l=>l.forEach(i=>i.row['グループ']=on?'G'+n:''));
+}
 let spin=null;
 const angle=e=>Math.atan2(e.clientY-(view.y+spin.it.y*view.s),e.clientX-(view.x+spin.it.x*view.s))*180/Math.PI;
 $('knob').onpointerdown=e=>{
-  const list=[...sel].filter(i=>!yes(i,'向き変更不可'));push();
-  $('knob').setPointerCapture(e.pointerId);spin={it:list[0],list};spin.last=angle(e);
+  const list=[...sel].filter(i=>!yes(i,'向き変更不可'));push();const p=plan(list);
+  $('knob').setPointerCapture(e.pointerId);spin={it:list[0],p};spin.last=angle(e);
 };
 $('knob').onpointermove=e=>{
   if(!spin)return;const a=angle(e);
-  for(const i of spin.list){turn(i,a-spin.last);i.el.firstChild.style.transform=`rotate(${i.row['向き']}deg)`}
+  rotate(spin.p,()=>a-spin.last);
+  for(const {it,kids} of spin.p)for(const i of [it,...kids])i.el.firstChild.style.transform=`rotate(${i.row['向き']||0}deg)`;
+  layout();
   spin.last=a;
 };
 $('knob').onpointerup=$('knob').onpointercancel=()=>spin=null;
@@ -264,17 +322,31 @@ function settings(){
 $('dlg').onclose=()=>{
   const set=[...$('fields').querySelectorAll('[data-set]')];
   if($('dlg').returnValue!='ok'||!set.length)return;
-  change(list=>{for(const i of list)for(const f of set)if(f.name!='向き'||!yes(i,'向き変更不可'))i.row[f.name]=f.value});
+  change(list=>{
+    for(const i of list)for(const f of set)if(f.name!='向き')i.row[f.name]=f.value;
+    const f=set.find(f=>f.name=='向き');
+    if(f&&isFinite(f.value)&&f.value!=='')rotate(plan(list),i=>f.value-(Number(i.row['向き'])||0));
+  });
 };
 for(const [t,fn] of [
-  ['↺',()=>change(l=>l.forEach(i=>yes(i,'向き変更不可')||turn(i,-(Number(i.row['回転角'])||60))))],
-  ['↻',()=>change(l=>l.forEach(i=>yes(i,'向き変更不可')||turn(i,Number(i.row['回転角'])||60)))],
+  ['↺',()=>step(-1)],
+  ['↻',()=>step(1)],
+  ['複製',duplicate],['グループ化',()=>group(true)],['グループ解除',()=>group(false)],
   ['次の面',()=>change(l=>l.forEach(i=>i.row['現在の面']=String((Number(i.row['現在の面'])||1)%faces(i).length+1)))],
   ['無作為の面',roll],['最前面',()=>reorder('front')],['1つ前',()=>reorder('up')],['1つ後ろ',()=>reorder('down')],['最背面',()=>reorder('back')],
   ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&sel.add(i));marks()}],
   ['面にまとめる',merge],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
   const b=document.createElement('button');b.textContent=t;b.onclick=fn;$('selbar').append(b);
 }
+let keyK=false;
+for(const id of ['solo','keep']){
+  const b=$(id),t=b.textContent;
+  b.onclick=()=>{const on=b.getAttribute('aria-pressed')!='true';b.setAttribute('aria-pressed',on);b.textContent=(on?'✓ ':'')+t};
+}
+const on=id=>$(id).getAttribute('aria-pressed')=='true';
+addEventListener('keydown',e=>{if(e.code=='KeyK')keyK=true});
+addEventListener('keyup',e=>{if(e.code=='KeyK')keyK=false});
+addEventListener('blur',()=>keyK=false);
 $('undo').onclick=()=>travel(past,future);
 $('redo').onclick=()=>travel(future,past);
 $('multi').onclick=()=>{multi=!multi;$('multi').setAttribute('aria-pressed',multi);$('multi').textContent=multi?'✓ 複数選択':'複数選択'};
@@ -291,7 +363,7 @@ stage.addEventListener('pointerdown',e=>{
   pts.set(e.pointerId,[e.clientX,e.clientY]);
   if(pts.size>1){drag=null;$('rect').hidden=true;return}
   const it=e.target.closest('.p')?.item,add=multi||e.shiftKey||e.ctrlKey||e.metaKey;
-  drag={sx:e.clientX,sy:e.clientY,add,it,moved:false,type:'pan'};
+  drag={sx:e.clientX,sy:e.clientY,add,it,moved:false,type:'pan',alone:on('solo')||e.altKey,keep:on('keep')||keyK};
   if(e.button!=0){drag.tap=false;return}
   drag.tap=true;
   if(it&&!yes(it,'位置変更不可')){
@@ -312,9 +384,12 @@ stage.addEventListener('pointermove',e=>{
     const dx=now[0]-(drag.moved?old[0]:drag.sx),dy=now[1]-(drag.moved?old[1]:drag.sy);
     if(drag.type=='move'){
       if(!drag.moved){
-        push();drag.list=items.filter(i=>sel.has(i)&&!yes(i,'位置変更不可'));
-        const up=drag.list.filter(i=>!yes(i,'表示順変更不可'));
-        items=[...items.filter(i=>!up.includes(i)),...up];
+        push();
+        drag.list=moveSet(items.filter(i=>sel.has(i)&&!yes(i,'位置変更不可')),drag.alone);
+        if(!drag.keep){
+          const up=drag.list.filter(i=>!yes(i,'表示順変更不可'));
+          items=[...items.filter(i=>!up.includes(i)),...up];
+        }
       }
       for(const i of drag.list){i.x+=dx/view.s;i.y+=dy/view.s}
       layout();knob();
