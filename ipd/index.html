@@ -53,6 +53,9 @@ dialog select{display:block;width:100%}
 #pick div{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.6rem}
 #pick img{width:5rem;height:5rem;object-fit:contain;border:3px solid transparent;cursor:pointer}
 #pick img.on{border-color:#ffd23f}
+*{touch-action:manipulation}
+#stage,#knob{touch-action:none}
+input,select,textarea{font-size:16px!important}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -471,12 +474,12 @@ function merge(){
 }
 function settings(){
   const list=[...sel],box=$('fields');box.textContent='';
-  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','所属','複製可','削除可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
-    const yn=/不可|影|複製|削除|運ぶ/.test(k)&&!extra.includes(k);
+  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','所属',...(list.some(i=>i.row['所属'])?['枚数表示']:[]),'複製可','削除可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
+    const yn=/不可|影|複製|削除|運ぶ|枚数/.test(k)&&!extra.includes(k);
     const f=document.createElement(yn?'select':'input'),same=list.every(i=>i.row[k]==list[0].row[k]);
     if(yn)for(const [v,t] of [['','混在'],['Y','Y'],['N','N']])f.add(new Option(t,v));
     else f.placeholder=same?'':'混在';
-    f.value=same?list[0].row[k]??'':'';f.name=k;f.oninput=f.onchange=()=>f.dataset.set=1;
+    f.value=same?list[0].row[k]||(k=='枚数表示'?'Y':''):'';f.name=k;f.oninput=f.onchange=()=>f.dataset.set=1;
     const l=document.createElement('label');l.append(k,f);box.append(l);
   }
   $('dlg').returnValue='';$('dlg').showModal();
@@ -498,7 +501,7 @@ for(const [t,fn,dk] of [
   ['無作為の面',roll],['最前面',()=>reorder('front')],['1つ前',()=>reorder('up')],['1つ後ろ',()=>reorder('down')],['最背面',()=>reorder('back')],
   ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&mates(i).forEach(m=>sel.add(m)));marks()}],
   ['面にまとめる',merge],['デッキにする',makeDeck],
-  ['枚数の表示',()=>change(l=>{for(const n of deckNames(l)){const d=deck(n),v=d.some(i=>i.row['枚数表示']=='N')?'Y':'N';d.forEach(i=>i.row['枚数表示']=v)}}),1],['デッキ解除',()=>change(l=>l.forEach(i=>i.row['所属']='')),1],['シャッフル',shuffle,1],['上から引く',()=>draw(false),1],['無作為に引く',()=>draw(true),1],['指定して引く',choose,1],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
+  ['デッキ解除',()=>change(l=>l.forEach(i=>i.row['所属']='')),1],['シャッフル',shuffle,1],['上から引く',()=>draw(false),1],['無作為に引く',()=>draw(true),1],['指定して引く',choose,1],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
   const b=document.createElement('button');b.textContent=t;b.onclick=fn;if(dk)b.className='dk';$('selbar').append(b);
 }
 let keyK=false;
@@ -742,6 +745,8 @@ $('resume').onclick=async()=>{
   }catch{say('前回の状態を読み出せませんでした。')}
 };
 idb('readonly',o=>o.get('log')).then(t=>$('resume').hidden=!t,()=>{});
+stage.addEventListener('touchend',e=>e.preventDefault(),{passive:false});
+document.addEventListener('gesturestart',e=>e.preventDefault());
 $('fit').onclick=fit;
 function logText(){
   const head=[...COLS,...extra];
