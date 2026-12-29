@@ -197,7 +197,7 @@ function render(){
   }
   layout();marks();
 }
-function layout(){items.forEach((it,i)=>{it.el.style.transform=`translate(${it.x}px,${it.y}px)`;it.el.style.zIndex=i+1})}
+function layout(){items.forEach((it,i)=>{it.el.style.transform=`translate(${it.x}px,${it.y}px)`+(it.el.style.filter?' translateZ(0)':'');it.el.style.zIndex=i+1})}
 function apply(){$('world').style.transform=`translate(${view.x}px,${view.y}px) scale(${view.s})`;$('world').style.setProperty('--s',view.s);knob()}
 function fit(){
   let l=1e9,t=1e9,r=-1e9,b=-1e9;
