@@ -62,7 +62,8 @@ dialog select{display:block;width:100%}
   <h1>盤面プレイページ</h1>
   <label>画像のZIPファイル<input type="file" id="zip" accept=".zip"></label>
   <label>ログファイル（初回は不要）<input type="file" id="log"></label>
-  <button id="play">プレイ</button>
+  <label>または、表計算ソフトからコピーしたログを貼り付け<textarea id="paste" rows="3" style="width:100%"></textarea></label>
+  <button id="play">プレイ</button> <button id="resume" hidden>前回の続き</button>
 </div>
 <div id="rect" hidden></div><div id="knob" hidden>⟳</div>
 <div id="bar" hidden>
@@ -76,13 +77,13 @@ dialog select{display:block;width:100%}
 <div class="row entry"><textarea id="text" rows="2" placeholder="発言、または 3d6,1d10"></textarea><button id="send">送信</button></div>
 <div class="row entry"><input id="expr" value="2d6" aria-label="ダイス"><button id="dice">🎲 振る</button><button id="reg">登録</button></div>
 <div class="row entry" id="combos"></div>
-<div class="row"><button id="save">ログ保存</button><button id="csave">チャット保存</button><button id="hide">非表示</button></div>
+<div class="row"><button id="save">ログ保存</button><button id="copy">ログをコピー</button><button id="csave">チャット保存</button><button id="hide">非表示</button></div>
 </div>
 <dialog id="pick"><form method="dialog"><div></div><button value="ok">引く</button> <button value="no">やめる</button></form></dialog>
 <div id="msg" hidden></div>
 <script>
 const $=id=>document.getElementById(id);
-const COLS='ファイル名,ID,種類,X,Y,表示順,向き,回転角,影,位置変更不可,表示順変更不可,向き変更不可,複製可,削除可,一緒に運ぶ,グループ,所属,追加の面,現在の面,発言者,本文'.split(',');
+const COLS='ファイル名,ID,種類,X,Y,表示順,向き,回転角,影,位置変更不可,表示順変更不可,向き変更不可,複製可,削除可,一緒に運ぶ,グループ,所属,枚数表示,追加の面,現在の面,発言者,本文'.split(',');
 let items=[],others=[],extra=[],images=new Map(),view={x:0,y:0,s:1},dirty=false;
 
 function say(t){const m=$('msg');m.textContent=t;m.hidden=!t;clearTimeout(say.t);if(t)say.t=setTimeout(()=>m.hidden=true,8000)}
@@ -207,11 +208,11 @@ function layout(){
   for(const i of items){const n=i.row['所属'];if(n)decks.set(n,[...decks.get(n)||[],i])}
   items.forEach((it,i)=>{
     const d=decks.get(it.row['所属']),o=d?Math.min(d.length-1-d.indexOf(it),10)*2:0;
-    it.el.style.transform=`translate(${it.x+o}px,${it.y+o}px)`+(it.el.style.filter?' translateZ(0)':'');it.el.style.zIndex=i+1;
+    it.el.style.transform=`translate(${it.x-o}px,${it.y+o}px)`+(it.el.style.filter?' translateZ(0)':'');it.el.style.zIndex=i+1;
   });
   document.querySelectorAll('.tag').forEach(t=>t.remove());
   for(const [n,d] of decks){
-    const top=d.at(-1),t=document.createElement('div');t.className='tag';t.textContent=`${n}：${d.length}枚`;
+    const top=d.at(-1),t=document.createElement('div');t.className='tag';t.textContent=d.some(i=>i.row['枚数表示']=='N')?n:`${n}：${d.length}枚`;
     t.style.transform=`translate(${top.x}px,${top.y-top.h/2}px) translate(-50%,-100%)`;$('world').append(t);
   }
 }
@@ -373,6 +374,46 @@ function choose(){
   $('pick').onclose=()=>{if($('pick').returnValue=='ok')take(n,d.filter((c,k)=>box.children[k].classList.contains('on')),'指定して')};
   $('pick').showModal();
 }
+function flip(dir){
+  change(l=>{
+    for(const i of l){const n=faces(i).length;i.row['現在の面']=String(((Number(i.row['現在の面'])||1)-1+dir+n)%n+1)}
+    for(const n of deckNames(l))arrange(n,deck(n).reverse());
+  });
+}
+function drop(d){
+  if(d.keep)return;
+  const mv=items.filter(i=>sel.has(i)&&!yes(i,'位置変更不可')),tops=new Map();
+  for(const c of items)if(c.row['所属'])tops.set(c.row['所属'],c);
+  for(const [name,top] of [...tops].reverse()){
+    if(mv.some(i=>i.row['所属']==name))continue;
+    const add=mv.filter(i=>inside(i,top)&&Math.max(i.w,i.h)<=Math.max(top.w,top.h)*1.05);
+    if(!add.length)continue;
+    for(const i of add){
+      Object.assign(i.row,{'所属':name,'グループ':'','枚数表示':top.row['枚数表示']||''});i.x=top.x;i.y=top.y;
+      if(!yes(i,'向き変更不可'))i.row['向き']=top.row['向き'];
+    }
+    items=[...items.filter(i=>!add.includes(i)),...add];sel=new Set(deck(name));render();
+    addMsg('メッセージ',`${name}に${add.length}枚足した`);return;
+  }
+}
+let nudge={};
+function arrow(e){
+  const v={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(!v)return;
+  e.preventDefault();
+  const lv=e.ctrlKey||e.altKey?2:e.shiftKey?1:0;
+  if(!sel.size){const p=[50,200,500][lv];view.x-=v[0]*p;view.y-=v[1]*p;apply();return}
+  const seed=items.filter(i=>sel.has(i)&&!yes(i,'位置変更不可'));if(!seed.length)return;
+  const list=moveSet(seed),key=list.map(i=>i.row.ID).join();
+  if(!(nudge.ref==past.at(-1)&&nudge.key==key&&e.timeStamp-nudge.t<1000))push();
+  nudge={ref:past.at(-1),key,t:e.timeStamp};dirty=true;
+  if(!on('keep')&&!keyK){
+    const up=list.filter(i=>!yes(i,'表示順変更不可'));
+    items=[...items.filter(i=>!up.includes(i)),...up];
+  }
+  const p=[1,10,50][lv];
+  for(const i of list){i.x+=v[0]*p;i.y+=v[1]*p}
+  layout();knob();
+}
 function group(on){
   if(on&&sel.size<2)return say('グループにするものを2つ以上選んでください。');
   const n=1+Math.max(0,...items.flatMap(groups).map(g=>Number((g.match(/^G(\d+)$/)||[])[1])||0));
@@ -453,14 +494,11 @@ for(const [t,fn,dk] of [
   ['↺',()=>step(-1)],
   ['↻',()=>step(1)],
   ['複製',duplicate],['削除',remove],['グループ化',()=>group(true)],['グループ解除',()=>group(false)],
-  ['次の面',()=>change(l=>{
-    l.forEach(i=>i.row['現在の面']=String((Number(i.row['現在の面'])||1)%faces(i).length+1));
-    for(const n of deckNames(l))arrange(n,deck(n).reverse());
-  })],
+  ['前の面',()=>flip(-1)],['次の面',()=>flip(1)],
   ['無作為の面',roll],['最前面',()=>reorder('front')],['1つ前',()=>reorder('up')],['1つ後ろ',()=>reorder('down')],['最背面',()=>reorder('back')],
   ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&mates(i).forEach(m=>sel.add(m)));marks()}],
   ['面にまとめる',merge],['デッキにする',makeDeck],
-  ['デッキ解除',()=>change(l=>l.forEach(i=>i.row['所属']='')),1],['シャッフル',shuffle,1],['上から引く',()=>draw(false),1],['無作為に引く',()=>draw(true),1],['指定して引く',choose,1],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
+  ['枚数の表示',()=>change(l=>{for(const n of deckNames(l)){const d=deck(n),v=d.some(i=>i.row['枚数表示']=='N')?'Y':'N';d.forEach(i=>i.row['枚数表示']=v)}}),1],['デッキ解除',()=>change(l=>l.forEach(i=>i.row['所属']='')),1],['シャッフル',shuffle,1],['上から引く',()=>draw(false),1],['無作為に引く',()=>draw(true),1],['指定して引く',choose,1],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
   const b=document.createElement('button');b.textContent=t;b.onclick=fn;if(dk)b.className='dk';$('selbar').append(b);
 }
 let keyK=false;
@@ -480,6 +518,7 @@ $('redo').onclick=()=>travel(future,past);
 addEventListener('keydown',e=>{
   if($('pick').open||$('dlg').open||!$('start').hidden||e.target.matches('input,textarea,select'))return;
   if(e.key=='Escape')document.body.classList.remove('shot');
+  if(e.key.startsWith('Arrow'))return arrow(e);
   const k=e.key.toLowerCase(),c=e.ctrlKey||e.metaKey;
   if(c&&k=='z'){e.preventDefault();e.shiftKey?travel(future,past):travel(past,future)}
   else if(c&&k=='y'){e.preventDefault();travel(future,past)}
@@ -513,12 +552,15 @@ stage.addEventListener('pointerdown',e=>{
   if(e.button!=0)return;
   d.tap=true;
   d.type=free?'move':e.pointerType=='mouse'?'rect':'pan';
-  if(free){
+  const inDeck=!!it&&!!it.row['所属'];
+  if(free||inDeck){
     const dbl=last&&last.it==it&&e.timeStamp-last.t<400&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<25;
-    last=dbl?null:{it,t:e.timeStamp,x:e.clientX,y:e.clientY};
-    if((dbl||e.altKey)&&!it.row['所属']){
-      if(add)mates(it).forEach(x=>sel.delete(x));else sel.clear();
-      sel.add(it);d.tap=false;marks();
+    const solo=dbl&&last.solo;
+    last=dbl?null:{it,t:e.timeStamp,x:e.clientX,y:e.clientY,solo:sel.size==1&&sel.has(it)};
+    if(dbl&&inDeck){d.tap=false;d.act='draw'}
+    else if((dbl||e.altKey)&&!inDeck){
+      if(dbl&&(solo||mates(it).length==1))d.act=e.shiftKey?-1:1;
+      sel=new Set([it]);d.tap=false;marks();
     }
   }else last=null;
   if(d.tap&&!document.body.classList.contains('shot'))press=setTimeout(()=>longPress(d),500);
@@ -559,8 +601,14 @@ const up=e=>{
   clearTimeout(press);
   pts.delete(e.pointerId);$('rect').hidden=true;
   const d=drag;drag=null;if(!d||e.type=='pointercancel')return;
+  if(d.act&&!d.moved){
+    if(d.act=='draw'){const n=d.it.row['所属'];take(n,[deck(n).at(-1)],'')}
+    else if(faces(d.it).length>1)flip(d.act);
+    return;
+  }
   if(d.moved){
     last=null;
+    if(d.type=='move'){drop(d);return}
     if(d.type!='rect')return;
     if(!d.add)sel.clear();
     const r=[Math.min(d.sx,e.clientX),Math.max(d.sx,e.clientX),Math.min(d.sy,e.clientY),Math.max(d.sy,e.clientY)];
@@ -652,28 +700,62 @@ function output(text,name,type,done){
 }
 function stamp(){const d=new Date(),z=n=>String(n).padStart(2,'0');return `${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`}
 $('csave').onclick=()=>output(talk().map(line).join('\r\n'),`chat_${stamp()}.txt`,'text/plain');
-$('play').onclick=async()=>{
-  const zip=$('zip').files[0],log=$('log').files[0];
-  if(!zip)return say('画像のZIPファイルを選んでください。');
+let dbp,ready=false,saved='';
+async function idb(mode,fn){
+  dbp||=new Promise((ok,ng)=>{const q=indexedDB.open('board',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>ok(q.result);q.onerror=()=>ng(q.error)});
+  const d=await dbp;
+  return new Promise((ok,ng)=>{const t=d.transaction('kv',mode),r=fn(t.objectStore('kv'));t.oncomplete=()=>ok(r?.result);t.onerror=t.onabort=()=>ng(t.error)});
+}
+const failed=()=>say('自動保存ができません。こまめに「ログ保存」してください。');
+async function autosave(){
+  if(!ready)return;
+  const t=logText();if(t==saved)return;
+  saved=t;
+  try{await idb('readwrite',o=>{o.put(t,'log')})}catch{saved='';failed()}
+}
+setInterval(autosave,1000);
+addEventListener('pagehide',autosave);
+document.addEventListener('visibilitychange',autosave);
+async function start(zip,text){
   if(!window.DecompressionStream)return say('このブラウザは古いため、ZIPを展開できません。更新してから開いてください。');
-  $('play').disabled=true;$('play').textContent='読み込み中…';say('');
+  $('play').disabled=$('resume').disabled=true;$('play').textContent='読み込み中…';say('');ready=false;
   try{
+    const buf=await zip.arrayBuffer();
     images=await readZip(zip);
-    build(log?decode(await log.arrayBuffer()):null);
+    build(text);
     sel.clear();past=[];future=[];$('start').hidden=true;$('bar').hidden=false;$('chat').hidden=false;
     loaded=talk().length;undoRow=null;fold(innerWidth<700);renderChat();render();fit();
+    saved=logText();
+    try{await idb('readwrite',o=>{o.put(buf,'zip');o.put(saved,'log')});ready=true;navigator.storage?.persist?.()}catch{failed()}
   }catch(err){say(err.message)}
-  $('play').disabled=false;$('play').textContent='プレイ';
+  $('play').disabled=$('resume').disabled=false;$('play').textContent='プレイ';
+}
+$('play').onclick=async()=>{
+  const zip=$('zip').files[0],log=$('log').files[0],paste=$('paste').value;
+  if(!zip)return say('画像のZIPファイルを選んでください。');
+  start(zip,paste.trim()?paste:log?decode(await log.arrayBuffer()):null);
 };
+$('resume').onclick=async()=>{
+  try{
+    const zip=await idb('readonly',o=>o.get('zip')),text=await idb('readonly',o=>o.get('log'));
+    start(new Blob([zip]),text);
+  }catch{say('前回の状態を読み出せませんでした。')}
+};
+idb('readonly',o=>o.get('log')).then(t=>$('resume').hidden=!t,()=>{});
 $('fit').onclick=fit;
-$('save').onclick=()=>{
+function logText(){
   const head=[...COLS,...extra];
   items.forEach((it,i)=>{it.row.X=+it.x.toFixed(2);it.row.Y=+it.y.toFixed(2);it.row['表示順']=i+1});
   const cell=v=>{v=String(v??'');return /[\t\n]|^"/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
   const shown=new Set(items.flatMap(i=>faces(i).map(f=>f.normalize('NFC'))));
   const gone=[...images.keys()].filter(n=>!shown.has(n)&&!others.some(r=>r['ファイル名']==n&&(r['種類']||'画像')=='画像')).map(n=>({'ファイル名':n,'種類':'削除'}));
   const text=[head,...[...items.map(i=>i.row),...others,...gone].map(r=>head.map(h=>h=='本文'&&r[h]?r[h].replace(/\\/g,'\\\\').replace(/\n/g,'\\n'):r[h]))].map(r=>r.map(cell).join('\t')).join('\r\n');
-  output(text,`log_${stamp()}.tsv`,'text/tab-separated-values',()=>dirty=false);
+  return text;
+}
+$('save').onclick=()=>output(logText(),`log_${stamp()}.tsv`,'text/tab-separated-values',()=>dirty=false);
+$('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(logText());dirty=false;say('ログをコピーしました。')}
+  catch{say('コピーできませんでした。「ログ保存」を使ってください。')}
 };
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
 addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
