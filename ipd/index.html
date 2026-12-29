@@ -49,6 +49,10 @@ dialog select{display:block;width:100%}
 .m{background:color-mix(in srgb,var(--paper) 65%,transparent)}
 .m.me{background:color-mix(in srgb,var(--accent) 70%,transparent)}
 #knob{opacity:.75}
+.tag{position:absolute;left:0;top:0;white-space:nowrap;pointer-events:none;background:#000a;color:#fff;border-radius:4px;padding:0 .4em;font-size:calc(13px/var(--s));z-index:100000}
+#pick div{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.6rem}
+#pick img{width:5rem;height:5rem;object-fit:contain;border:3px solid transparent;cursor:pointer}
+#pick img.on{border-color:#ffd23f}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -74,6 +78,7 @@ dialog select{display:block;width:100%}
 <div class="row entry" id="combos"></div>
 <div class="row"><button id="save">ログ保存</button><button id="csave">チャット保存</button><button id="hide">非表示</button></div>
 </div>
+<dialog id="pick"><form method="dialog"><div></div><button value="ok">引く</button> <button value="no">やめる</button></form></dialog>
 <div id="msg" hidden></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -197,7 +202,19 @@ function render(){
   }
   layout();marks();
 }
-function layout(){items.forEach((it,i)=>{it.el.style.transform=`translate(${it.x}px,${it.y}px)`+(it.el.style.filter?' translateZ(0)':'');it.el.style.zIndex=i+1})}
+function layout(){
+  const decks=new Map();
+  for(const i of items){const n=i.row['所属'];if(n)decks.set(n,[...decks.get(n)||[],i])}
+  items.forEach((it,i)=>{
+    const d=decks.get(it.row['所属']),o=d?Math.min(d.length-1-d.indexOf(it),10)*2:0;
+    it.el.style.transform=`translate(${it.x+o}px,${it.y+o}px)`+(it.el.style.filter?' translateZ(0)':'');it.el.style.zIndex=i+1;
+  });
+  document.querySelectorAll('.tag').forEach(t=>t.remove());
+  for(const [n,d] of decks){
+    const top=d.at(-1),t=document.createElement('div');t.className='tag';t.textContent=`${n}：${d.length}枚`;
+    t.style.transform=`translate(${top.x}px,${top.y-top.h/2}px) translate(-50%,-100%)`;$('world').append(t);
+  }
+}
 function apply(){$('world').style.transform=`translate(${view.x}px,${view.y}px) scale(${view.s})`;$('world').style.setProperty('--s',view.s);knob()}
 function fit(){
   let l=1e9,t=1e9,r=-1e9,b=-1e9;
@@ -223,7 +240,8 @@ function travel(from,to){if(!from.length)return;to.push(snap());items=from.pop()
 }
 function marks(){
   for(const i of items)i.el?.classList.toggle('sel',sel.has(i));
-  $('selbar').hidden=!sel.size;knob();
+  $('selbar').hidden=!sel.size;
+  const has=[...sel].some(i=>i.row['所属']);$('selbar').querySelectorAll('.dk').forEach(b=>b.hidden=!has);knob();
 }
 function knob(){
   const it=[...sel].find(i=>!yes(i,'向き変更不可')),k=$('knob');
@@ -245,7 +263,7 @@ function carried(base){
 }
 function mates(it){
   const set=new Set([it]);
-  for(const i of set)for(const j of items)if(groups(j).some(g=>groups(i).includes(g)))set.add(j);
+  for(const i of set)for(const j of items)if(groups(j).some(g=>groups(i).includes(g))||(i.row['所属']&&i.row['所属']==j.row['所属']))set.add(j);
   return [...set];
 }
 function pick(it,add){
@@ -296,6 +314,7 @@ function duplicate(){
     if(all.length>1&&all.every(i=>list.includes(i)))names.set(v,'G'+ ++g);
   }
   const copies=list.map((i,n)=>({row:{...i.row,ID:String(nextId()+n),'グループ':groups(i).map(v=>names.get(v)).filter(Boolean).join('|')},x:i.x+20,y:i.y+20}));
+  for(const n of deckNames(list)){const c=newName(n+'のコピー');copies.forEach(i=>i.row['所属']==n&&(i.row['所属']=c))}
   items.push(...copies);sel=new Set(copies);render();
 }
 function remove(){
@@ -303,6 +322,56 @@ function remove(){
   if(list.length<sel.size)say('「削除可」がNのものは残しました。');
   if(!list.length)return;
   push();items=items.filter(i=>!list.includes(i));sel.clear();render();
+}
+const deck=n=>items.filter(i=>i.row['所属']==n);
+const deckNames=l=>[...new Set(l.map(i=>i.row['所属']).filter(Boolean))];
+function arrange(n,order){let k=0;items=items.map(i=>i.row['所属']==n?order[k++]:i)}
+function newName(base){const used=new Set(items.map(i=>i.row['所属']));let n=1;while(used.has(base+n))n++;return base+n}
+function makeDeck(){
+  if(!sel.size)return;
+  const list=items.filter(i=>sel.has(i)),names=deckNames(list),name=names[0]||newName('デッキ');
+  const base=names[0]?deck(name):[],rest=list.filter(i=>!base.includes(i)),at=base[0]||list[0],{x,y}=at;
+  push();
+  const all=[...base,...rest];
+  for(const i of all){i.row['所属']=name;i.x=x;i.y=y}
+  items=[...items.filter(i=>!all.includes(i)),...all];sel=new Set(all);render();
+}
+function oneDeck(){
+  const n=deckNames([...sel]);
+  if(n.length==1)return n[0];
+  say('デッキを1つだけ選んでください。');
+}
+function shuffle(){
+  const n=oneDeck();if(!n)return;
+  const d=deck(n);for(let i=d.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[d[i],d[j]]=[d[j],d[i]]}
+  push();arrange(n,d);render();addMsg('メッセージ',`${n}をシャッフルした`);
+}
+function take(n,cards,how){
+  if(!cards.length)return;
+  push();
+  const {x,y}=cards[0];let k=1;
+  for(const c of cards){
+    let nx;
+    do nx=x+(c.w+24)*k++;
+    while(items.some(i=>!i.row['所属']&&!cards.includes(i)&&Math.abs(i.x-nx)<c.w*.8&&Math.abs(i.y-y)<c.h*.8&&Math.max(i.w,i.h)<1200));
+    c.x=nx;c.y=y;c.row['所属']='';
+  }
+  items=[...items.filter(i=>!cards.includes(i)),...cards];
+  sel=new Set(deck(n));render();addMsg('メッセージ',`${n}から${how}${cards.length}枚引いた`);
+}
+function draw(random){
+  const n=oneDeck();if(!n)return;
+  const d=deck(n),out=[];
+  for(let k=Math.min(Number($('count').value),d.length);k>0;k--)out.push(...d.splice(random?Math.floor(Math.random()*d.length):d.length-1,1));
+  take(n,out,random?'無作為に':'');
+}
+function choose(){
+  const n=oneDeck();if(!n)return;
+  const d=deck(n).reverse(),box=$('pick').querySelector('div');box.textContent='';
+  for(const c of d){const img=new Image();img.src=c.el.querySelector('img').src;img.alt=c.row['ファイル名'];img.onclick=()=>img.classList.toggle('on');box.append(img)}
+  $('pick').returnValue='';
+  $('pick').onclose=()=>{if($('pick').returnValue=='ok')take(n,d.filter((c,k)=>box.children[k].classList.contains('on')),'指定して')};
+  $('pick').showModal();
 }
 function group(on){
   if(on&&sel.size<2)return say('グループにするものを2つ以上選んでください。');
@@ -361,7 +430,7 @@ function merge(){
 }
 function settings(){
   const list=[...sel],box=$('fields');box.textContent='';
-  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','複製可','削除可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
+  for(const k of ['影','位置変更不可','表示順変更不可','向き変更不可','所属','複製可','削除可','一緒に運ぶ','向き','回転角','グループ','追加の面',...extra]){
     const yn=/不可|影|複製|削除|運ぶ/.test(k)&&!extra.includes(k);
     const f=document.createElement(yn?'select':'input'),same=list.every(i=>i.row[k]==list[0].row[k]);
     if(yn)for(const [v,t] of [['','混在'],['Y','Y'],['N','N']])f.add(new Option(t,v));
@@ -380,15 +449,19 @@ $('dlg').onclose=()=>{
     if(f&&isFinite(f.value)&&f.value!=='')rotate(plan(list),i=>f.value-(Number(i.row['向き'])||0));
   });
 };
-for(const [t,fn] of [
+for(const [t,fn,dk] of [
   ['↺',()=>step(-1)],
   ['↻',()=>step(1)],
   ['複製',duplicate],['削除',remove],['グループ化',()=>group(true)],['グループ解除',()=>group(false)],
-  ['次の面',()=>change(l=>l.forEach(i=>i.row['現在の面']=String((Number(i.row['現在の面'])||1)%faces(i).length+1)))],
+  ['次の面',()=>change(l=>{
+    l.forEach(i=>i.row['現在の面']=String((Number(i.row['現在の面'])||1)%faces(i).length+1));
+    for(const n of deckNames(l))arrange(n,deck(n).reverse());
+  })],
   ['無作為の面',roll],['最前面',()=>reorder('front')],['1つ前',()=>reorder('up')],['1つ後ろ',()=>reorder('down')],['最背面',()=>reorder('back')],
-  ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&sel.add(i));marks()}],
-  ['面にまとめる',merge],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
-  const b=document.createElement('button');b.textContent=t;b.onclick=fn;$('selbar').append(b);
+  ['同じ寸法',()=>{const k=new Set([...sel].map(i=>i.w+'x'+i.h));items.forEach(i=>k.has(i.w+'x'+i.h)&&mates(i).forEach(m=>sel.add(m)));marks()}],
+  ['面にまとめる',merge],['デッキにする',makeDeck],
+  ['デッキ解除',()=>change(l=>l.forEach(i=>i.row['所属']='')),1],['シャッフル',shuffle,1],['上から引く',()=>draw(false),1],['無作為に引く',()=>draw(true),1],['指定して引く',choose,1],['設定',settings],['解除',()=>{sel.clear();marks()}]]){
+  const b=document.createElement('button');b.textContent=t;b.onclick=fn;if(dk)b.className='dk';$('selbar').append(b);
 }
 let keyK=false;
 for(const id of ['keep']){
@@ -399,10 +472,13 @@ const on=id=>$(id).getAttribute('aria-pressed')=='true';
 addEventListener('keydown',e=>{if(e.code=='KeyK')keyK=true});
 addEventListener('keyup',e=>{if(e.code=='KeyK')keyK=false});
 addEventListener('blur',()=>keyK=false);
+const count=document.createElement('select');count.id='count';count.className='dk';count.setAttribute('aria-label','引く枚数');
+for(let n=1;n<=5;n++)count.add(new Option(n+'枚',n));
+$('selbar').append(count);
 $('undo').onclick=()=>travel(past,future);
 $('redo').onclick=()=>travel(future,past);
 addEventListener('keydown',e=>{
-  if($('dlg').open||!$('start').hidden||e.target.matches('input,textarea,select'))return;
+  if($('pick').open||$('dlg').open||!$('start').hidden||e.target.matches('input,textarea,select'))return;
   if(e.key=='Escape')document.body.classList.remove('shot');
   const k=e.key.toLowerCase(),c=e.ctrlKey||e.metaKey;
   if(c&&k=='z'){e.preventDefault();e.shiftKey?travel(future,past):travel(past,future)}
@@ -440,7 +516,7 @@ stage.addEventListener('pointerdown',e=>{
   if(free){
     const dbl=last&&last.it==it&&e.timeStamp-last.t<400&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<25;
     last=dbl?null:{it,t:e.timeStamp,x:e.clientX,y:e.clientY};
-    if(dbl||e.altKey){
+    if((dbl||e.altKey)&&!it.row['所属']){
       if(add)mates(it).forEach(x=>sel.delete(x));else sel.clear();
       sel.add(it);d.tap=false;marks();
     }
