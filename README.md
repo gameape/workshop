@@ -6,3 +6,4 @@
 - [画像の四隅を丸める](https://gameape.github.io/workshop/round_corners/)：PNG画像の四隅を半径を指定して丸めます。
 - [PowerPoint 画像シャッフル](https://gameape.github.io/workshop/pptx_shuffle/)：PowerPointスライドにある画像をシャッフルしてデッキを作ります。
 - [画像結合](https://gameape.github.io/workshop/image_joiner/)：画像を縦または横に並べて結合します。
+- [いつもポケットにダニガン（仮称）](https://gameape.github.io/workshop/ipd/)：マップやコマやカードやチャートの画像をZIPしてアップするとブラウザ上で動かせる。動かし終えた状況をログとしてダウンロードできる。
