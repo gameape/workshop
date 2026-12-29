@@ -43,6 +43,12 @@ dialog select{display:block;width:100%}
 #chat:not(.folded) #last,#chat.folded #logs,#chat.folded .entry{display:none}
 .shot #chat,.shot #bar,.shot #knob{display:none!important}
 .shot .sel img{outline:0}
+#chat,#msg{background:color-mix(in srgb,var(--paper) 55%,transparent)}
+#bar button,#chat button{background:color-mix(in srgb,var(--accent) 65%,transparent)}
+#chat input,#chat textarea{background:color-mix(in srgb,var(--paper) 50%,transparent);color:var(--ink);border:1px solid #8886;border-radius:4px}
+.m{background:color-mix(in srgb,var(--paper) 65%,transparent)}
+.m.me{background:color-mix(in srgb,var(--accent) 70%,transparent)}
+#knob{opacity:.75}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -57,7 +63,7 @@ dialog select{display:block;width:100%}
 <div id="rect" hidden></div><div id="knob" hidden>⟳</div>
 <div id="bar" hidden>
 <div id="selbar" hidden></div>
-<div><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="multi" aria-pressed="false">複数選択</button><button id="keep" aria-pressed="false">重ね順を保つ</button><button id="fit">全体を表示</button></div>
+<div><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="keep" aria-pressed="false">重ね順を保つ</button><button id="fit">全体を表示</button></div>
 </div>
 <dialog id="dlg"><form method="dialog"><div id="fields"></div><button value="ok">適用</button> <button value="no">やめる</button></form></dialog>
 <div id="chat" hidden>
@@ -204,7 +210,7 @@ function zoom(cx,cy,f){
   const s=Math.min(8,Math.max(.03,view.s*f));f=s/view.s;
   view={s,x:cx-(cx-view.x)*f,y:cy-(cy-view.y)*f};apply();
 }
-const stage=$('stage'),pts=new Map();let drag=null,sel=new Set(),past=[],future=[],multi=false;
+const stage=$('stage'),pts=new Map();let drag=null,sel=new Set(),past=[],future=[];
 const yes=(it,k)=>it.row[k]=='Y';
 const faces=it=>[it.row['ファイル名'],...(it.row['追加の面']||'').split('|').filter(Boolean)];
 const snap=()=>items.map(i=>({row:{...i.row},x:i.x,y:i.y}));
@@ -395,7 +401,6 @@ addEventListener('keyup',e=>{if(e.code=='KeyK')keyK=false});
 addEventListener('blur',()=>keyK=false);
 $('undo').onclick=()=>travel(past,future);
 $('redo').onclick=()=>travel(future,past);
-$('multi').onclick=()=>{multi=!multi;$('multi').setAttribute('aria-pressed',multi);$('multi').textContent=multi?'✓ 複数選択':'複数選択'};
 addEventListener('keydown',e=>{
   if($('dlg').open||!$('start').hidden||e.target.matches('input,textarea,select'))return;
   if(e.key=='Escape')document.body.classList.remove('shot');
@@ -405,41 +410,60 @@ addEventListener('keydown',e=>{
   else if(k=='delete'||k=='backspace'){e.preventDefault();remove()}
   else if(k=='escape'){sel.clear();marks()}
 });
+let press=null;
+function toggle(it){
+  if(sel.has(it)){const m=mates(it);(m.every(x=>sel.has(x))?m:[it]).forEach(x=>sel.delete(x))}
+  else pick(it,true);
+}
+function longPress(d){
+  if(drag!==d||d.moved)return;
+  d.long=true;last=null;
+  if(d.free){toggle(d.it);d.type=sel.has(d.it)?'move':'none'}
+  else{
+    d.type='rect';d.add=true;
+    if(d.it){d.added=!sel.has(d.it);d.added?sel.add(d.it):sel.delete(d.it)}
+    else Object.assign($('rect').style,{left:d.sx-10+'px',top:d.sy-10+'px',width:'20px',height:'20px'}),$('rect').hidden=false;
+  }
+  marks();
+}
 stage.addEventListener('pointerdown',e=>{
   if(!items.length||!$('start').hidden)return;
+  clearTimeout(press);
   stage.setPointerCapture(e.pointerId);
   pts.set(e.pointerId,[e.clientX,e.clientY]);
   if(pts.size>1){drag=null;$('rect').hidden=true;return}
-  const it=e.target.closest('.p')?.item,add=multi||e.shiftKey||e.ctrlKey||e.metaKey;
-  drag={sx:e.clientX,sy:e.clientY,add,it,moved:false,type:'pan',keep:on('keep')||keyK};
-  if(e.button!=0){drag.tap=false;return}
-  drag.tap=true;
-  if(it){
+  const it=e.target.closest('.p')?.item,add=e.shiftKey||e.ctrlKey||e.metaKey,free=!!it&&!yes(it,'位置変更不可');
+  const d=drag={sx:e.clientX,sy:e.clientY,add,it,free,moved:false,type:'pan',keep:on('keep')||keyK,slop:e.pointerType=='touch'?8:4};
+  if(e.button!=0)return;
+  d.tap=true;
+  d.type=free?'move':e.pointerType=='mouse'?'rect':'pan';
+  if(free){
     const dbl=last&&last.it==it&&e.timeStamp-last.t<400&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<25;
     last=dbl?null:{it,t:e.timeStamp,x:e.clientX,y:e.clientY};
     if(dbl||e.altKey){
       if(add)mates(it).forEach(x=>sel.delete(x));else sel.clear();
-      sel.add(it);drag.tap=false;marks();
+      sel.add(it);d.tap=false;marks();
     }
   }else last=null;
-  if(it&&!yes(it,'位置変更不可')){
-    drag.type='move';drag.fresh=drag.tap&&!sel.has(it);
-    if(drag.fresh){if(!add)sel.clear();pick(it,add);marks()}
-  }else if(multi||e.pointerType=='mouse')drag.type='rect';
+  if(d.tap&&!document.body.classList.contains('shot'))press=setTimeout(()=>longPress(d),500);
 });
 stage.addEventListener('pointermove',e=>{
   const old=pts.get(e.pointerId);if(!old)return;
   const now=[e.clientX,e.clientY];
   if(pts.size==2){
+    clearTimeout(press);
     const o=[...pts].find(p=>p[0]!=e.pointerId)[1];
     const d=p=>Math.hypot(p[0]-o[0],p[1]-o[1]),mid=p=>[(p[0]+o[0])/2,(p[1]+o[1])/2];
     const a=mid(old),b=mid(now);view.x+=b[0]-a[0];view.y+=b[1]-a[1];
     zoom(b[0],b[1],d(now)/(d(old)||1));
   }else if(drag){
-    if(!drag.moved&&Math.hypot(now[0]-drag.sx,now[1]-drag.sy)<4)return;
+    if(!drag.moved&&Math.hypot(now[0]-drag.sx,now[1]-drag.sy)<drag.slop)return;
+    clearTimeout(press);
     const dx=now[0]-(drag.moved?old[0]:drag.sx),dy=now[1]-(drag.moved?old[1]:drag.sy);
+    if(!drag.moved&&drag.long&&drag.added){sel.delete(drag.it);marks()}
     if(drag.type=='move'){
       if(!drag.moved){
+        if(!sel.has(drag.it)){if(!drag.add)sel.clear();pick(drag.it,drag.add);marks()}
         push();
         drag.list=moveSet(items.filter(i=>sel.has(i)&&!yes(i,'位置変更不可')));
         if(!drag.keep){
@@ -450,12 +474,13 @@ stage.addEventListener('pointermove',e=>{
       for(const i of drag.list){i.x+=dx/view.s;i.y+=dy/view.s}
       layout();knob();
     }else if(drag.type=='pan'){view.x+=dx;view.y+=dy;apply()}
-    else Object.assign($('rect').style,{left:Math.min(drag.sx,now[0])+'px',top:Math.min(drag.sy,now[1])+'px',width:Math.abs(now[0]-drag.sx)+'px',height:Math.abs(now[1]-drag.sy)+'px'}),$('rect').hidden=false;
+    else if(drag.type=='rect')Object.assign($('rect').style,{left:Math.min(drag.sx,now[0])+'px',top:Math.min(drag.sy,now[1])+'px',width:Math.abs(now[0]-drag.sx)+'px',height:Math.abs(now[1]-drag.sy)+'px'}),$('rect').hidden=false;
     drag.moved=true;
   }
   pts.set(e.pointerId,now);
 });
 const up=e=>{
+  clearTimeout(press);
   pts.delete(e.pointerId);$('rect').hidden=true;
   const d=drag;drag=null;if(!d||e.type=='pointercancel')return;
   if(d.moved){
@@ -467,13 +492,10 @@ const up=e=>{
       const x=view.x+i.x*view.s,y=view.y+i.y*view.s;
       if(!yes(i,'位置変更不可')&&x>=r[0]&&x<=r[1]&&y>=r[2]&&y<=r[3])mates(i).forEach(m=>yes(m,'位置変更不可')||sel.add(m));
     }
-  }else if(d.tap){
-    if(!d.it){if(!d.add)sel.clear()}
-    else if(d.add){
-      if(d.fresh);
-      else if(sel.has(d.it)){const m=mates(d.it);(m.every(x=>sel.has(x))?m:[d.it]).forEach(x=>sel.delete(x))}
-      else pick(d.it,true);
-    }else sel=new Set(mates(d.it));
+  }else if(d.tap&&!d.long){
+    if(d.free)d.add?toggle(d.it):sel=new Set(mates(d.it));
+    else if(!d.add)sel.clear();
+    else if(d.it)toggle(d.it);
   }
   marks();
 };
