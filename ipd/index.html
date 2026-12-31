@@ -200,7 +200,6 @@ function render(){
     el.style.cssText=`width:${box}px;height:${box}px;margin:${-box/2}px 0 0 ${-box/2}px`;img.src=im.url;img.draggable=false;img.alt=r['ファイル名'];
     img.style.cssText=`width:${im.w}px;height:${im.h}px;left:${(box-im.w)/2}px;top:${(box-im.h)/2}px;transform:rotate(${Number(r['向き'])||0}deg)`;
     const m=Math.min(im.w,im.h);
-    if(r['影']=='Y')el.style.filter=`drop-shadow(${m*.04}px ${m*.04}px ${m*.06}px rgba(0,0,0,.35))`;
     el.append(img);el.classList.toggle('sel',sel.has(it));it.el=el;it.w=im.w;it.h=im.h;el.item=it;
     $('world').append(el);
   }
@@ -211,7 +210,12 @@ function layout(){
   for(const i of items){const n=i.row['所属'];if(n)decks.set(n,[...decks.get(n)||[],i])}
   items.forEach((it,i)=>{
     const d=decks.get(it.row['所属']),o=d?Math.min(d.length-1-d.indexOf(it),10)*2:0;
-    it.el.style.transform=`translate(${it.x-o}px,${it.y+o}px)`+(it.el.style.filter?' translateZ(0)':'');it.el.style.zIndex=i+1;
+    it.el.style.transform=`translate(${it.x-o}px,${it.y+o}px)`;
+    if(it.row['影']=='Y'){
+      // 枠の影（回転しても右下に落ちるように、向きの分だけ逆に回す）
+      const m=Math.min(it.w,it.h),a=(Number(it.row['向き'])||0)*Math.PI/180,q=m*.04;
+      it.el.firstChild.style.boxShadow=`${q*(Math.cos(a)+Math.sin(a))}px ${q*(Math.cos(a)-Math.sin(a))}px ${m*.06}px rgba(0,0,0,.35)`;
+    }it.el.style.zIndex=i+1;
   });
   document.querySelectorAll('.tag').forEach(t=>t.remove());
   for(const [n,d] of decks){
